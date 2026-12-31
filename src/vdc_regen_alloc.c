@@ -1,5 +1,17 @@
 /**
  * @file    vdc_regen_alloc.c
+ * @brief   Per-Motor Regenerative Braking Allocator & 2-Speed Shift Continuity Controller
+ * @details Execution cadence: 10 ms closed-loop allocation
+ *          Distributes total wheel regenerative braking torque (Nm wheel) smoothly across up to
+ *          4 active e-axle motors while respecting individual motor speed cutoffs (300 rpm),
+ *          shaft torque limits, and 2-speed TCU shift windows.
+ *          Safety rationale: preserves braking continuity without sudden regen drop-out or
+ *          asymmetric axle lockup during gear transitions.
+ *          Requirements: [REQ-TRQ-002]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_regen_alloc.c
  * @brief   Per-motor regen enable, ramp and redistribution
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
@@ -9,12 +21,27 @@
 #include "vdc_diag_event.h"
 #include <string.h>
 
+/**
+ * @brief   Execute shift_blocks_regen operation within Per-Motor Regenerative Braking Allocator & 2-Speed Shift Continuity Controller.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-002]
+ * @param   shift_status     Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static bool shift_blocks_regen(uint8_t shift_status)
 {
     return (shift_status == 1U) || (shift_status == 2U) ||
            (shift_status == 3U) || (shift_status == 4U);
 }
 
+/**
+ * @brief   Execute motor_reason operation within Per-Motor Regenerative Braking Allocator & 2-Speed Shift Continuity Controller.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-002]
+ * @param   i                Validated input/state parameter.
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static uint8_t motor_reason(uint32_t i, const vdc_regen_alloc_in_t *in)
 {
     float spd;
@@ -46,6 +73,12 @@ static uint8_t motor_reason(uint32_t i, const vdc_regen_alloc_in_t *in)
     return (uint8_t)VDC_REGEN_WHY_ALLOWED;
 }
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_regen_alloc_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-TRQ-002]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 void vdc_regen_alloc_init(vdc_regen_alloc_ctx_t *ctx)
 {
     if (ctx != NULL) {
@@ -53,6 +86,14 @@ void vdc_regen_alloc_init(vdc_regen_alloc_ctx_t *ctx)
     }
 }
 
+/**
+ * @brief   Run one periodic control/supervision cycle (10 ms closed-loop allocation) in vdc_regen_alloc_step.
+ * @details Null-pointer guarded, O(1) bounded execution; enforces physical clamps and fail-safe outputs on invalid or stale inputs.
+ *          Traceability: [REQ-TRQ-002]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_regen_alloc_step(vdc_regen_alloc_ctx_t *ctx,
                           const vdc_regen_alloc_in_t *in,
                           vdc_regen_alloc_out_t *out)

@@ -1,10 +1,10 @@
 /**
  * @file    vdc_hal_io.h
- * @brief   TC297B BSW Hardware I/O Abstraction (TC297-Target: 24 ADC, 16 DI, 8 HLSO, 8 OPWM, 4 IPWM, 4 PWR)
+ * @brief   TC297B BSW Hardware I/O Abstraction (EV22297B01: 24 ADC, 16 DI, 8 HLSO, 8 OPWM, 4 IPWM, 4 PWR)
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
  *
- * Exact channel indices mapped 1:1 from factory legacy_simulink_vdc_cn.c and target_hw_io.h.
+ * Exact channel indices mapped 1:1 from factory WH11_12_15_VDC_V1_1_03L_GLB_BW.c and EV22297B01.h.
  * Zero invented mappings.
  */
 #ifndef VDC_HAL_IO_H
@@ -136,6 +136,16 @@ void vdc_hal_io_write_all(const vdc_hal_out_t *out);
 float vdc_hal_adc_to_key_volts(uint16_t raw_counts);
 float vdc_hal_adc_to_5v_mv(uint16_t raw_counts);
 float vdc_hal_adc_to_air_kpa(uint16_t raw_counts);
+/* BSW-to-App PWM unit contract (TC297B EcoCoder BSW):
+ *   BSW F_Abstr_OPWM_Set() and F_Abstr_IPWM_GetWF() BOTH use 0.01% per count (0..10000 = 0.00%..100.00%).
+ *   Application layer uses 0.1% per count (0..1000 = 0.0%..100.0%, e.g. 50.0% = 500).
+ *   Always convert via these helpers so OPWM and IPWM stay symmetric (fixes P0-3 10x HVIL bug). */
+#define VDC_HAL_BSW_PWM_FULL_SCALE  (10000UL)
+#define VDC_HAL_APP_PWM_FULL_SCALE  (1000UL)
+#define VDC_HAL_BSW_TO_APP_PWM_DIV  (10UL)
+
+uint32_t vdc_hal_bsw_pwm_to_duty_x10(uint32_t bsw_duty_x100);
+uint32_t vdc_hal_duty_x10_to_bsw_pwm(uint16_t duty_x10);
 bool  vdc_hal_ipwm_hvil_closed(uint32_t period, uint32_t duty_x10);
 
 /* Host simulation / HIL accessors (compiled on host; safe no-op/shadow on target) */

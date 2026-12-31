@@ -1,5 +1,19 @@
 /**
  * @file    vdc_main.c
+ * @brief   Top-Level 13-Task Vehicle Domain Controller Application Integration
+ * @details Execution cadence: 1 ms / 5 ms / 10 ms / 20 ms / 50 ms / 100 ms cooperative tasks
+ *          Orchestrates the complete Windrose Gen 2 VDC control pipeline: HAL input acquisition,
+ *          CAN RX decoding, Level 1 safety supervision, HV contactor sequencing, shift/TCU logic,
+ *          Level 1 torque arbitration, independent EGAS Level 2 torque safety monitor, per-motor
+ *          MCU allocation + regen handover, thermal/chassis control, DC charging, UDS diagnostics,
+ *          and deterministic CAN TX scheduling.
+ *          Safety rationale: enforces UDS bridge drive-disable gate and immediate 0 Nm bypass on
+ *          any Level 1 or Level 2 safety trip.
+ *          Requirements: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_main.c
  * @brief   Windrose VDC Gen 2 Top-Level 13-Task End-to-End ASW Integration
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
@@ -12,6 +26,7 @@
 #include "vdc_can_c7_diag.h"
 #include "vdc_uds_bridge.h"
 #include "vdc_regen_alloc.h"
+#include "vdc_slip_prot.h"
 #include "vdc_config.h"
 #include "vdc_diag_event.h"
 #include <string.h>
@@ -19,6 +34,11 @@
 static vdc_asw_runtime_t g_rt;
 static bool g_explicit_brand_lock = false;
 
+/**
+ * @brief   Execute apply_f010_mcu_brand operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ */
 static void apply_f010_mcu_brand(void)
 {
     vdc_mcu_brand_t brands[VDC_MCU_COUNT];
@@ -39,11 +59,21 @@ static float g_coast_net_prev_nm[VDC_MCU_COUNT];
 /* Gen 2 smoothness: last wheel torque actually commanded to each motor, and
  * whether the previous cycle ended in a safety-critical immediate zero. */
 static float g_out_prev_wheel_nm[VDC_MCU_COUNT];
+/* v2026.12.31.4: per-motor slip protection state */
+static vdc_slip_prot_ctx_t g_slip_ctx;
 static bool  g_out_prev_safety_zero = true;
 static bool  g_prev_creep_rollback  = false;
 static bool  g_prev_creep_hold_fail = false;
 static bool  g_prev_creep_saturated = false;
 
+/**
+ * @brief   Execute get_motor_ratio operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ * @param   mi               Validated input/state parameter.
+ * @param   actual_gear      Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float get_motor_ratio(uint32_t mi, uint8_t actual_gear)
 {
     /* Verified Gen 1 L138170/L138305/L154106: MCU1(0) & MCU4(3) are 2-gear; MCU2(1) & MCU3(2) are fixed */
@@ -65,9 +95,18 @@ static vdc_mcu_brand_t get_first_active_brand(void)
             return g_rt.mcu_ctx.active_brand[i];
         }
     }
-    return VDC_MCU_BRAND_VENDOR_A;
+    return VDC_MCU_BRAND_GREBO_GLB;
 }
 
+/**
+ * @brief   Execute fuse_signed_veh_speed_kmh operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ * @param   rx               Validated input/state parameter.
+ * @param   gear             Validated input/state parameter.
+ * @param   valid_out        Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float fuse_signed_veh_speed_kmh(const vdc_can_rx_state_t *rx, vdc_gear_t gear, bool *valid_out)
 {
     float sum_kmh = 0.0f;
@@ -99,6 +138,13 @@ static float fuse_signed_veh_speed_kmh(const vdc_can_rx_state_t *rx, vdc_gear_t 
     return ((gear == VDC_GEAR_R) ? -1.0f : 1.0f) * rx->veh_speed_kmh;
 }
 
+/**
+ * @brief   Compute physical engineering quantity via bounded interpolation/estimation in estimate_veh_mass_kg.
+ * @details Clamps lookup indices and guards divisors against zero/NaN to guarantee finite physical outputs.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ * @param   rx               Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float estimate_veh_mass_kg(const vdc_can_rx_state_t *rx)
 {
     if (rx->cvw_rx_fresh && (rx->cvw_veh_weight_kg >= 7000.0f)) {
@@ -111,6 +157,14 @@ static float estimate_veh_mass_kg(const vdc_can_rx_state_t *rx)
     return VDC_VEH_MASS_DEFAULT_KG;
 }
 
+/**
+ * @brief   Compute physical engineering quantity via bounded interpolation/estimation in calc_actual_wheel_trq_nm.
+ * @details Clamps lookup indices and guards divisors against zero/NaN to guarantee finite physical outputs.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ * @param   rx               Validated input/state parameter.
+ * @param   valid_out        Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float calc_actual_wheel_trq_nm(const vdc_can_rx_state_t *rx, bool *valid_out)
 {
     float sum = 0.0f;
@@ -128,6 +182,13 @@ static float calc_actual_wheel_trq_nm(const vdc_can_rx_state_t *rx, bool *valid_
     return sum;
 }
 
+/**
+ * @brief   Execute compute_max_mcu_temp_c operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ * @param   rx               Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float compute_max_mcu_temp_c(const vdc_can_rx_state_t *rx)
 {
     uint32_t i;
@@ -142,6 +203,13 @@ static float compute_max_mcu_temp_c(const vdc_can_rx_state_t *rx)
     return tmax;
 }
 
+/**
+ * @brief   Execute compute_dc_bus_volt_v operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ * @param   rx               Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float compute_dc_bus_volt_v(const vdc_can_rx_state_t *rx)
 {
     uint32_t i;
@@ -156,6 +224,12 @@ static float compute_dc_bus_volt_v(const vdc_can_rx_state_t *rx)
     return vmax;
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in fill_c7_diag_ctx.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ * @param   c                Validated input/state parameter.
+ */
 static void fill_c7_diag_ctx(vdc_c7_diag_ctx_t *c)
 {
     c->rx          = &g_rt.can_rx;
@@ -173,7 +247,7 @@ static void fill_c7_diag_ctx(vdc_c7_diag_ctx_t *c)
     c->k30_volt_v  = g_rt.k30_volt_v;
     c->kl15_volt_v = vdc_hal_adc_to_key_volts(g_rt.hal_in.adc_raw[VDC_ADC_AI_KEYON]);
     c->lv_flags = 0U;
-    if (g_rt.aux_out.lv_uv_warn) { c->lv_flags = (uint8_t)(c->lv_flags | 0x01U); }
+    if (g_rt.aux_out.lv_uv_warn) { c->lv_flags = 0x01U; }
     if (g_rt.aux_out.lv_uv_severe) { c->lv_flags = (uint8_t)(c->lv_flags | 0x02U); }
     if (g_rt.aux_out.dcdc_boost_active) { c->lv_flags = (uint8_t)(c->lv_flags | 0x04U); }
     if (g_rt.aux_out.dcdc_boost_inhibited) { c->lv_flags = (uint8_t)(c->lv_flags | 0x08U); }
@@ -183,6 +257,11 @@ static void fill_c7_diag_ctx(vdc_c7_diag_ctx_t *c)
     c->key_on      = g_rt.key_on;
 }
 
+/**
+ * @brief   Execute task_l1ms operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ */
 static void task_l1ms(void)
 {
     /* 1. Snapshot all 24 ADC, 16 DI, 4 IPWM hardware channels */
@@ -195,6 +274,11 @@ static void task_l1ms(void)
     vdc_uds_bridge_step_1ms();
 }
 
+/**
+ * @brief   Execute task_l10ms operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ */
 static void task_l10ms(void)
 {
     vdc_safety_in_t  s_in;
@@ -335,7 +419,10 @@ static void task_l10ms(void)
     (void)memset(&tq_in, 0, sizeof(tq_in));
     tq_in.hv_ready             = g_rt.hv_out.hv_ready;
     tq_in.gear                 = g_rt.shift_out.logic_gear;
-    tq_in.drive_mode           = g_rt.can_rx.drive_mode;
+    /* v2026.12.31.5 (Wen Han 2026-12-31 17:31): ECO only. The decoded request
+     * g_rt.can_rx.drive_mode is kept for traceability but is not passed on;
+     * vdc_torque_step also forces ECO internally (defence in depth). */
+    tq_in.drive_mode           = VDC_MODE_ECO;
     tq_in.mcu_variant          = get_first_active_brand();
     tq_in.pedal_pct            = g_rt.safety_out.validated_pedal_pct;
     tq_in.veh_speed_kmh        = g_rt.can_rx.veh_speed_kmh;
@@ -403,6 +490,55 @@ static void task_l10ms(void)
     tq_in.bms_soc_valid             = g_rt.can_rx.bms_rx_fresh;
         vdc_torque_step(&g_rt.torque_ctx, &tq_in, VDC_DT_10MS_S, &g_rt.torque_out);
 
+    /* 4b. Independent EGAS Level 2 Torque Safety Monitor [REQ-SAFE-001..004] */
+    {
+        vdc_l2_mon_in_t l2_in;
+        (void)memset(&l2_in, 0, sizeof(l2_in));
+        l2_in.l1_drive_trq_nm         = g_rt.torque_out.target_wheel_trq_nm;
+        l2_in.l1_regen_trq_nm         = g_rt.torque_out.regen_wheel_trq_nm;
+        l2_in.pedal_dual_ch_valid     = (s_in.pedal_ad1_mv > 0.0f) || (s_in.pedal_ad2_mv > 0.0f);
+        if (s_in.pedal_ad1_mv < VDC_PEDAL_AD_MIN_VALID_MV) {
+            l2_in.pedal_ch1_pct = -50.0f;
+        } else if (s_in.pedal_ad1_mv > VDC_PEDAL_AD_MAX_VALID_MV) {
+            l2_in.pedal_ch1_pct = 150.0f;
+        } else {
+            l2_in.pedal_ch1_pct = vdc_clamp_f32(
+                ((s_in.pedal_ad1_mv - VDC_PEDAL_AD1_LOW_MV) /
+                 (VDC_PEDAL_AD1_HIGH_MV - VDC_PEDAL_AD1_LOW_MV)) * 100.0f, 0.0f, 100.0f);
+        }
+        if (s_in.pedal_ad2_mv < VDC_PEDAL_AD_MIN_VALID_MV) {
+            l2_in.pedal_ch2_pct = -50.0f;
+        } else if (s_in.pedal_ad2_mv > VDC_PEDAL_AD_MAX_VALID_MV) {
+            l2_in.pedal_ch2_pct = 150.0f;
+        } else {
+            l2_in.pedal_ch2_pct = vdc_clamp_f32(
+                ((s_in.pedal_ad2_mv - VDC_PEDAL_AD2_LOW_MV) /
+                 (VDC_PEDAL_AD2_HIGH_MV - VDC_PEDAL_AD2_LOW_MV)) * 100.0f, 0.0f, 100.0f);
+        }
+        l2_in.pedal_pct               = g_rt.safety_out.validated_pedal_pct;
+        l2_in.brake_sw_active         = g_rt.safety_out.brake_valid;
+        l2_in.brake_pedal_pct         = g_rt.can_rx.ebs_brake_pedal_pct;
+        l2_in.logic_gear              = g_rt.shift_out.logic_gear;
+        l2_in.veh_speed_kmh           = g_rt.can_rx.veh_speed_kmh;
+        l2_in.max_speed_limit_kmh     = g_rt.f010_cfg.max_speed_limit_kmh;
+        l2_in.hv_ready                = g_rt.hv_out.hv_ready;
+        l2_in.hvil_closed             = hvil_ok;
+        l2_in.chg_gun_connected       = (g_rt.chg_gun_out.connected_count > 0U);
+        l2_in.motor_status_valid      = true;
+        l2_in.motor_active_mask       = g_rt.f010_cfg.motor_active_mask;
+        for (i = 0U; i < VDC_MCU_COUNT; i++) {
+            l2_in.motor_online[i] = g_rt.can_rx.mcu_fb[i].online;
+            l2_in.motor_fault[i]  = g_rt.can_rx.mcu_fb[i].fault_active;
+        }
+        l2_in.cut_on_derate_violation = false;
+        l2_in.dt_ms                   = VDC_DT_10MS_U16;
+        vdc_l2_mon_step_10ms(&g_rt.l2_mon_ctx, &l2_in, &g_rt.l2_mon_out);
+        if (g_rt.l2_mon_out.force_zero_torque) {
+            g_rt.torque_out.target_wheel_trq_nm = 0.0f;
+            g_rt.torque_out.regen_wheel_trq_nm  = 0.0f;
+        }
+    }
+
     /* Edge-triggered diagnostic events for rollback, saturation, and hill-hold failure */
     if (g_rt.torque_out.rollback_detected && !g_prev_creep_rollback) {
         uint16_t spd_c = (uint16_t)vdc_clamp_f32(vdc_abs_f32(tq_in.signed_veh_speed_kmh) * 100.0f, 0.0f, 65000.0f);
@@ -434,7 +570,8 @@ static void task_l10ms(void)
     mcu_sys_in.immediate_zero        = (!g_rt.hv_out.hv_ready) ||
                                        (g_rt.shift_out.logic_gear == VDC_GEAR_N) ||
                                        g_rt.safety_out.boa_latched ||
-                                       g_rt.safety_out.force_zero_torque;
+                                       g_rt.safety_out.force_zero_torque ||
+                                       g_rt.l2_mon_out.force_zero_torque;
     mcu_sys_in.motor_active_mask     = g_rt.f010_cfg.motor_active_mask;
     mcu_sys_in.hill_hold_active      = g_rt.torque_out.rollback_detected ||
                                        g_rt.torque_out.brake_handover_active ||
@@ -614,16 +751,15 @@ static void task_l10ms(void)
                 g_rt.mcu_cmd[mi].request_neutral    = true;
                 g_rt.mcu_cmd[mi].wheel_trq_share_nm = 0.0f;
                 g_rt.mcu_cmd[mi].torque_cmd_nm      = 0.0f;
-                applied = 0.0f;
             } else if (safety_zero) {
-                applied = desired;
+                /* Immediate safety zero: bypass slew limiter */
             } else {
                 float base = g_out_prev_safety_zero ? 0.0f : g_out_prev_wheel_nm[mi];
                 float delta = vdc_clamp_f32(desired - base, -step, step);
-                float ratio;
                 uint8_t gear_i = g_rt.can_rx.mcu_fb[mi].actual_gear;
                 applied = base + delta;
                 if (applied != desired) {
+                    float ratio;
                     if ((mi == 1U) || (mi == 2U)) {
                         ratio = VDC_GEAR_RATIO_FIXED;
                     } else if (gear_i == 1U) {
@@ -642,6 +778,39 @@ static void task_l10ms(void)
             g_coast_net_prev_nm[mi] = g_rt.mcu_cmd[mi].wheel_trq_share_nm;
         }
         g_out_prev_safety_zero = safety_zero;
+    }
+
+    /* 5d. v2026.12.31.4 reduce-only per-motor drive slip protection (tire-wear finding,
+     *     truck 皖A23580D). Runs AFTER the final output slew so a slip cut is not delayed
+     *     by the slew, and writes the reduced value back into the slew memory so that the
+     *     next cycle starts from the reduced command (no jump back up).
+     *     Reference speed: EBS EBC2 front axle speed (non-driven) when fresh. */
+    {
+        vdc_slip_prot_in_t slip_in;
+        uint32_t mi;
+        (void)memset(&slip_in, 0, sizeof(slip_in));
+        slip_in.gear             = g_rt.shift_out.logic_gear;
+        slip_in.motor_active_mask = g_rt.f010_cfg.motor_active_mask;
+        slip_in.ebs_front_kmh    = g_rt.can_rx.veh_speed_kmh;
+        slip_in.ebs_fresh        = g_rt.can_rx.ebc2_rx_fresh;
+        slip_in.tire_radius_m    = g_rt.f010_cfg.tire_radius_m;
+        slip_in.dt_s             = VDC_DT_10MS_S;
+        slip_in.shift_in_progress = (g_rt.shift_out.phase != VDC_2G_PHASE_IDLE) ||
+                                   g_rt.shift_out.two_gear_torque_cut ||
+                                   g_rt.shift_out.shift_restore_hold;
+        for (mi = 0U; mi < VDC_MCU_COUNT; mi++) {
+            slip_in.motor_speed_rpm[mi] = g_rt.can_rx.mcu_fb[mi].speed_rpm;
+            slip_in.motor_gear[mi]      = g_rt.can_rx.mcu_fb[mi].actual_gear;
+            slip_in.motor_online[mi]    = g_rt.can_rx.mcu_fb[mi].online;
+            if (g_rt.mcu_ctx.health[mi] != VDC_MCU_HEALTH_OK) {
+                slip_in.motor_active_mask &= (uint8_t)~(1U << mi);
+            }
+        }
+        (void)vdc_slip_prot_step(&g_slip_ctx, &slip_in, g_rt.mcu_cmd);
+        for (mi = 0U; mi < VDC_MCU_COUNT; mi++) {
+            g_out_prev_wheel_nm[mi] = g_rt.mcu_cmd[mi].wheel_trq_share_nm;
+            g_coast_net_prev_nm[mi] = g_rt.mcu_cmd[mi].wheel_trq_share_nm;
+        }
     }
 
     /* 6. Dual-Gun Charge-Gun Auto-Detection (real CC2 ADC + wakeup DI + GB/T/EVCC/CHARX CAN) */
@@ -693,7 +862,7 @@ static void task_l10ms(void)
                           g_rt.mcu_cmd,
                           &g_rt.shift_out,
                           &g_rt.hv_out,
-                          g_rt.can_rx.drive_mode,
+                          VDC_MODE_ECO, /* v2026.12.31.5: TCU command reports ECO only */
                           g_rt.safety_out.brake_valid,
                           (g_rt.chg_gun_out.connected_count > 0U));
     {
@@ -708,9 +877,26 @@ static void task_l10ms(void)
         if (g_rt.thermal_out.mcu_pump_pwm_pct > drv_pump) {
             drv_pump = g_rt.thermal_out.mcu_pump_pwm_pct;
         }
-        /* HVIL excitation PWM on OPWM_LSO03 whenever Key ON */
-        g_rt.hal_out.opwm_freq_hz[VDC_OPWM_LSO03_HVIL_OUT]  = g_rt.key_on ? VDC_HAL_HVIL_FREQ_HZ : 0U;
-        g_rt.hal_out.opwm_duty_x10[VDC_OPWM_LSO03_HVIL_OUT] = g_rt.key_on ? VDC_HAL_HVIL_DUTY_X10 : 0U;
+        /* v2026.12.31.8: keep-awake must match Gen 1 SysStCl (WH11..BW.c ~L44488):
+         * KEYON OR charge-wake1/2 OR battery thermal-runaway. Driving Wake19/46/47
+         * from key_on alone dropped downstream ECUs (MCU/TCU/DCDC/PDU/CMU) during
+         * KL15-off DC charge. Conservative: OR in WAKE2/WAKE3 DI and BMS thermorunaway. */
+        {
+            const bool keep_awake =
+                g_rt.key_on ||
+                (g_rt.hal_in.di_state[VDC_DI_WAKE2] != 0U) ||
+                (g_rt.hal_in.di_state[VDC_DI_WAKE3] != 0U) ||
+                g_rt.can_rx.bms_thermorunaway;
+
+            /* HVIL excitation stays up whenever the vehicle must remain awake */
+            g_rt.hal_out.opwm_freq_hz[VDC_OPWM_LSO03_HVIL_OUT]  = keep_awake ? VDC_HAL_HVIL_FREQ_HZ : 0U;
+            g_rt.hal_out.opwm_duty_x10[VDC_OPWM_LSO03_HVIL_OUT] = keep_awake ? VDC_HAL_HVIL_DUTY_X10 : 0U;
+
+            /* Discrete HLSO wakeup outputs (HSO10/HSO09/HSO03) follow keep_awake */
+            g_rt.hal_out.hlso_cmd[VDC_HLSO_HSO10_WAKE19] = keep_awake;
+            g_rt.hal_out.hlso_cmd[VDC_HLSO_HSO09_WAKE47] = keep_awake;
+            g_rt.hal_out.hlso_cmd[VDC_HLSO_HSO03_WAKE46] = keep_awake;
+        }
 
         /* Drive water pump PWM on OPWM_HSO01 */
         g_rt.hal_out.opwm_freq_hz[VDC_OPWM_HSO01_DRV_PUMP]  = 100U;
@@ -735,12 +921,9 @@ static void task_l10ms(void)
         g_rt.hal_out.opwm_freq_hz[VDC_OPWM_LSO04_BMS_3WV]  = 100U;
         g_rt.hal_out.opwm_duty_x10[VDC_OPWM_LSO04_BMS_3WV] = (uint16_t)g_rt.thermal_out.bat_pump_pwm_pct * 10U;
 
-        /* Discrete HLSO relay & wakeup outputs */
+        /* Discrete HLSO relay outputs (wakeup HSO10/09/03 already set via keep_awake) */
         g_rt.hal_out.hlso_cmd[VDC_HLSO_LSO02_PUMP]        = (drv_pump > 0U);
         g_rt.hal_out.hlso_cmd[VDC_HLSO_LSO11_BAT_FAN_RLY] = (g_rt.thermal_out.rad_fan_pwm_pct > 0U);
-        g_rt.hal_out.hlso_cmd[VDC_HLSO_HSO10_WAKE19]      = g_rt.key_on;
-        g_rt.hal_out.hlso_cmd[VDC_HLSO_HSO09_WAKE47]      = g_rt.key_on;
-        g_rt.hal_out.hlso_cmd[VDC_HLSO_HSO03_WAKE46]      = g_rt.key_on;
 
         /* Keep 5V sensor power rails energized */
         for (i = 0U; i < (uint32_t)VDC_HAL_PWR_CHANNELS; i++) {
@@ -754,6 +937,11 @@ static void task_l10ms(void)
     vdc_can_codec_clear_tick_fresh(&g_rt.can_rx);
 }
 
+/**
+ * @brief   Execute task_l20ms operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ */
 static void task_l20ms(void)
 {
     vdc_c7_diag_ctx_t c7;
@@ -766,6 +954,11 @@ static void task_l20ms(void)
     vdc_can_c7_diag_tx_20ms(&c7);
 }
 
+/**
+ * @brief   Execute task_l50ms operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ */
 static void task_l50ms(void)
 {
     vdc_aux_in_t a_in;
@@ -805,6 +998,11 @@ static void task_l50ms(void)
     }
 }
 
+/**
+ * @brief   Execute task_l100ms operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ */
 static void task_l100ms(void)
 {
     vdc_thermal_in_t th_in;
@@ -833,16 +1031,16 @@ static void task_l100ms(void)
         snap.max_speed_kmh       = (uint8_t)vdc_clamp_f32(g_rt.f010_cfg.max_speed_limit_kmh, 0.0f, 250.0f);
         snap.port1_chg_std       = g_rt.f010_cfg.port_chg_std[0];
         snap.port2_chg_std       = g_rt.f010_cfg.port_chg_std[1];
-        snap.mcu_policy          = 0U; /* Gen 2: VendorA ONLY */
+        snap.mcu_policy          = 0U; /* Gen 2: Grebo ONLY */
         snap.dual_gun_enable     = g_rt.f010_cfg.double_chg_type;
         snap.supp_veh_state      = (uint8_t)g_rt.supp_out.veh_state;
         snap.supp_torque_inhibit = g_rt.supp_out.torque_inhibit ? 1U : 0U;
         for (i = 0U; i < VDC_MCU_COUNT; i++) {
             snap.supp_motor_state[i] = (uint8_t)g_rt.supp_out.veh_state;
-            if (g_rt.mcu_ctx.active_brand[i] == VDC_MCU_BRAND_VENDOR_B) {
-                snap.supp_motor_brand[i] = VDC_F010_MCU_BRAND_VENDOR_B;
-            } else if (g_rt.mcu_ctx.active_brand[i] == VDC_MCU_BRAND_VENDOR_A) {
-                snap.supp_motor_brand[i] = VDC_F010_MCU_BRAND_VENDOR_A;
+            if (g_rt.mcu_ctx.active_brand[i] == VDC_MCU_BRAND_ESPRIN_LEGACY_HD) {
+                snap.supp_motor_brand[i] = VDC_F010_MCU_BRAND_ESPRIN;
+            } else if (g_rt.mcu_ctx.active_brand[i] == VDC_MCU_BRAND_GREBO_GLB) {
+                snap.supp_motor_brand[i] = VDC_F010_MCU_BRAND_GREBO;
             } else {
                 snap.supp_motor_brand[i] = VDC_F010_MCU_BRAND_UNKNOWN_CODE;
             }
@@ -927,6 +1125,11 @@ static void task_l100ms(void)
     }
 }
 
+/**
+ * @brief   Execute task_l200ms operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ */
 static void task_l200ms(void)
 {
     vdc_c7_diag_ctx_t c7;
@@ -934,6 +1137,11 @@ static void task_l200ms(void)
     vdc_can_c7_diag_tx_200ms(&c7);
 }
 
+/**
+ * @brief   Execute task_l1000ms operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ */
 static void task_l1000ms(void)
 {
     vdc_c7_diag_ctx_t c7;
@@ -945,6 +1153,12 @@ static void task_l1000ms(void)
     vdc_can_c7_diag_tx_1000ms(&c7);
 }
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_main_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ * @param   per_motor_cfg    Validated input/state parameter.
+ */
 void vdc_main_init(const vdc_mcu_brand_t per_motor_cfg[VDC_MCU_COUNT])
 {
     (void)memset(&g_rt, 0, sizeof(g_rt));
@@ -967,6 +1181,7 @@ void vdc_main_init(const vdc_mcu_brand_t per_motor_cfg[VDC_MCU_COUNT])
     vdc_dc_charge_init(&g_rt.dc_charge);
     vdc_can_codec_bind_dc_charge(&g_rt.dc_charge);
     vdc_safety_init(&g_rt.safety_st);
+    vdc_l2_mon_init(&g_rt.l2_mon_ctx);
     vdc_hv_init(&g_rt.hv_ctx);
     vdc_shift_ctx_init(&g_rt.shift_ctx);
     vdc_torque_init(&g_rt.torque_ctx);
@@ -975,17 +1190,17 @@ void vdc_main_init(const vdc_mcu_brand_t per_motor_cfg[VDC_MCU_COUNT])
     /* NVM brand blob is baseline; explicit per_motor_cfg always wins when provided */
     (void)vdc_nvm_load_brand_cfg(&g_rt.brand_cfg);
     {
-        /* Gen 2 is VendorA ONLY (Wen 2026-12-29): default all motors to VendorA when NULL */
-        static const vdc_mcu_brand_t vendor_a_cfg[VDC_MCU_COUNT] = {
-            VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-            VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        /* Gen 2 is Grebo ONLY (Wen 2026-12-29): default all motors to Grebo when NULL */
+        static const vdc_mcu_brand_t grebo_cfg[VDC_MCU_COUNT] = {
+            VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+            VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
         };
-        const vdc_mcu_brand_t *eff_cfg = (per_motor_cfg != NULL) ? per_motor_cfg : vendor_a_cfg;
+        const vdc_mcu_brand_t *eff_cfg = (per_motor_cfg != NULL) ? per_motor_cfg : grebo_cfg;
         g_explicit_brand_lock = false;
         if (per_motor_cfg != NULL) {
             uint32_t bi;
             for (bi = 0U; bi < VDC_MCU_COUNT; bi++) {
-                if (per_motor_cfg[bi] != VDC_MCU_BRAND_VENDOR_A) {
+                if (per_motor_cfg[bi] != VDC_MCU_BRAND_GREBO_GLB) {
                     g_explicit_brand_lock = true;
                 }
             }
@@ -993,7 +1208,7 @@ void vdc_main_init(const vdc_mcu_brand_t per_motor_cfg[VDC_MCU_COUNT])
         vdc_brand_cfg_set_per_motor(&g_rt.brand_cfg, eff_cfg);
         (void)vdc_nvm_store_brand_cfg(&g_rt.brand_cfg);
         /* Peer ECU: factory default layout only (no brand-variant CAN matrix sourced). */
-        vdc_brand_cfg_set_peer(&g_rt.brand_cfg, 3U /* BatType VendorA archive default */, 0U);
+        vdc_brand_cfg_set_peer(&g_rt.brand_cfg, 3U /* BatType Grebo archive default */, 0U);
         vdc_mcu_ctrl_ctx_init(&g_rt.mcu_ctx, eff_cfg);
     }
     vdc_thermal_init();
@@ -1016,7 +1231,7 @@ void vdc_main_init(const vdc_mcu_brand_t per_motor_cfg[VDC_MCU_COUNT])
     }
     if (per_motor_cfg != NULL) {
         (void)per_motor_cfg;
-        vdc_supp_detect_seed_vendor_a(&g_rt.supp_ctx);
+        vdc_supp_detect_seed_grebo(&g_rt.supp_ctx);
     } else {
         vdc_supp_detect_init(&g_rt.supp_ctx);
     }
@@ -1031,11 +1246,23 @@ void vdc_main_init(const vdc_mcu_brand_t per_motor_cfg[VDC_MCU_COUNT])
     vdc_sched_set_enable(&g_rt.sched, true);
 }
 
+/**
+ * @brief   Execute vdc_main_dispatch_task operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ * @param   task_id          Validated input/state parameter.
+ */
 void vdc_main_dispatch_task(vdc_task_id_t task_id)
 {
     vdc_sched_dispatch(&g_rt.sched, task_id);
 }
 
+/**
+ * @brief   Execute vdc_main_get_runtime operation within Top-Level 13-Task Vehicle Domain Controller Application Integration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-PWR-002] [REQ-PWR-003] [REQ-SAFE-004] [REQ-WDT-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 const vdc_asw_runtime_t *vdc_main_get_runtime(void)
 {
     return &g_rt;

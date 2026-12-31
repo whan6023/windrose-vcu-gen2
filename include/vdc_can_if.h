@@ -33,6 +33,7 @@ typedef struct {
     uint32_t id;
     bool     extended;
     bool     canfd;
+    bool     no_brs; /**< false (default) = CAN-FD BRS ON; true = BRS OFF */
     uint8_t  dlc;
     uint8_t  data[VDC_CAN_MAX_DATA_LEN];
 } vdc_can_frame_t;
@@ -58,6 +59,11 @@ void vdc_can_if_step_10ms(void);
 /* Injection & inspection helpers (also used by BSW RX ISR callback on TC297B) */
 bool vdc_can_if_rx_push(vdc_can_ctrl_t ctrl, const vdc_can_frame_t *frame);
 bool vdc_can_if_tx_peek_last(vdc_can_ctrl_t ctrl, uint32_t id, vdc_can_frame_t *out);
+bool vdc_can_if_tx_pop_any(vdc_can_ctrl_t ctrl, vdc_can_frame_t *out);
+#ifndef VDC_TARGET_TC297B_BSW
+typedef void (*vdc_can_tx_hook_fn)(vdc_can_ctrl_t ctrl, const vdc_can_frame_t *frame);
+void vdc_can_if_set_tx_hook(vdc_can_tx_hook_fn hook);
+#endif
 uint32_t vdc_can_if_get_tx_count(vdc_can_ctrl_t ctrl);
 void vdc_can_if_set_busoff(vdc_can_ctrl_t ctrl, bool bus_off);
 void vdc_can_if_set_tx_busy(vdc_can_ctrl_t ctrl, bool busy);

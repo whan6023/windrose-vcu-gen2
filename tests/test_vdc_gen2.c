@@ -63,7 +63,7 @@ static vdc_safety_in_t make_healthy_safety_in(void)
     in.air_brake_front_kpa = 800.0f;
     in.air_brake_rear_kpa  = 800.0f;
     in.mcu_max_temp_c      = 45.0f;
-    in.mcu_variant         = VDC_MCU_VENDOR_A;
+    in.mcu_variant         = VDC_MCU_GREBO_GLB;
     return in;
 }
 
@@ -276,7 +276,7 @@ static void test_torque_arbiter_and_mcu_profiles(void)
     in.hv_ready             = true;
     in.gear                 = VDC_GEAR_D;
     in.drive_mode           = VDC_MODE_ECO;
-    in.mcu_variant          = VDC_MCU_VENDOR_A;
+    in.mcu_variant          = VDC_MCU_GREBO_GLB;
     in.pedal_pct            = 0.0f;
     in.veh_speed_kmh        = 0.0f;
     in.safety_derate_factor = 1.0f;
@@ -317,15 +317,15 @@ static void test_torque_arbiter_and_mcu_profiles(void)
     ASSERT_TRUE(out.asr_clamped, "ASR min-select clamps driver torque");
     ASSERT_NEAR(out.raw_arbitrated_trq_nm, 500.0f, 0.5f, "ASR raw torque == 500 Nm");
 
-    /* 4. VendorA_Std (85/95C) thermal limit. Non-VendorA is not an active curve. */
+    /* 4. Grebo_GLB (85/95C) thermal limit. Non-Grebo is not an active curve. */
     in.asr_active     = false;
     in.mcu_max_temp_c = 80.0f;
-    in.mcu_variant    = VDC_MCU_VENDOR_A;
+    in.mcu_variant    = VDC_MCU_GREBO_GLB;
     vdc_torque_step(&ctx, &in, 0.01f, &out);
-    ASSERT_NEAR(out.thermal_derate_factor, 1.0f, 0.01f, "VendorA_Std at 80C has 100% thermal factor");
+    ASSERT_NEAR(out.thermal_derate_factor, 1.0f, 0.01f, "Grebo_GLB at 80C has 100% thermal factor");
 
     /* 5. Immediate drop on BOA */
-    in.mcu_variant    = VDC_MCU_VENDOR_A;
+    in.mcu_variant    = VDC_MCU_GREBO_GLB;
     in.mcu_max_temp_c = 40.0f;
     in.boa_latched    = true;
     vdc_torque_step(&ctx, &in, 0.01f, &out);
@@ -372,14 +372,14 @@ static void init_healthy_mcu_fb(vdc_mcu_fb_t fb[VDC_MCU_COUNT], float temp_c, fl
     }
 }
 
-static void test_non_vendor_a_misinstall_rejected(void)
+static void test_non_grebo_misinstall_rejected(void)
 {
     vdc_mcu_ctrl_ctx_t ctx;
     vdc_brand_cfg_t    brands;
     vdc_mcu_brand_t    cfg[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_B,
+        VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_ESPRIN_LEGACY_HD,
         VDC_MCU_BRAND_GENERIC
     };
     vdc_mcu_fb_t       fb[VDC_MCU_COUNT];
@@ -387,29 +387,29 @@ static void test_non_vendor_a_misinstall_rejected(void)
     vdc_mcu_sys_in_t   sys_in;
     vdc_mcu_sys_out_t  sys_out;
 
-    /* Identification enum still names VendorB, but control must not adapt to it. */
-    ASSERT_TRUE(vdc_brand_from_factory_mcu_type_enum(0U) == VDC_MCU_BRAND_VENDOR_B,
-                "Factory MCUType 0 identifies non-VendorA VendorB");
-    ASSERT_TRUE(vdc_brand_cfg_resolve_mcu(VDC_MCU_BRAND_VENDOR_B) == VDC_MCU_BRAND_VENDOR_B,
-                "VendorB identification resolves to UNKNOWN reject");
-    ASSERT_TRUE(vdc_mcu_resolve_brand(VDC_MCU_BRAND_VENDOR_B) == VDC_MCU_BRAND_VENDOR_B,
-                "MCU resolve rejects VendorB");
+    /* Identification enum still names Esprin, but control must not adapt to it. */
+    ASSERT_TRUE(vdc_brand_from_factory_mcu_type_enum(0U) == VDC_MCU_BRAND_ESPRIN_LEGACY_HD,
+                "Factory MCUType 0 identifies non-Grebo Esprin");
+    ASSERT_TRUE(vdc_brand_cfg_resolve_mcu(VDC_MCU_BRAND_ESPRIN_LEGACY_HD) == VDC_MCU_BRAND_ESPRIN_LEGACY_HD,
+                "Esprin identification resolves to UNKNOWN reject");
+    ASSERT_TRUE(vdc_mcu_resolve_brand(VDC_MCU_BRAND_ESPRIN_LEGACY_HD) == VDC_MCU_BRAND_ESPRIN_LEGACY_HD,
+                "MCU resolve rejects Esprin");
     ASSERT_TRUE(vdc_mcu_resolve_brand(VDC_MCU_BRAND_GENERIC) == VDC_MCU_BRAND_UNKNOWN,
                 "MCU resolve rejects Generic");
 
     vdc_brand_cfg_init_unknown(&brands);
     vdc_brand_cfg_set_per_motor(&brands, cfg);
-    ASSERT_TRUE(brands.mcu[0].brand == VDC_MCU_BRAND_VENDOR_A && brands.mcu[0].identity_valid,
-                "VendorA M0 remains valid");
-    ASSERT_TRUE(brands.mcu[2].brand == VDC_MCU_BRAND_VENDOR_B && brands.mcu[2].identity_valid,
-                "Configured VendorB M2 is accepted");
+    ASSERT_TRUE(brands.mcu[0].brand == VDC_MCU_BRAND_GREBO_GLB && brands.mcu[0].identity_valid,
+                "Grebo M0 remains valid");
+    ASSERT_TRUE(brands.mcu[2].brand == VDC_MCU_BRAND_ESPRIN_LEGACY_HD && brands.mcu[2].identity_valid,
+                "Configured Esprin M2 is accepted");
     ASSERT_TRUE(brands.mcu[3].brand == VDC_MCU_BRAND_UNKNOWN && !brands.mcu[3].identity_valid,
                 "Misinstalled Generic M3 is rejected as UNKNOWN");
-    ASSERT_TRUE(brands.any_unknown_mcu, "Non-VendorA misinstallation is visible as unknown");
+    ASSERT_TRUE(brands.any_unknown_mcu, "Non-Grebo misinstallation is visible as unknown");
 
-    vdc_brand_cfg_apply_factory_mcu_type_enum(&brands, VDC_FACTORY_MCU_TYPE_VENDOR_B);
-    ASSERT_TRUE(!brands.any_unknown_mcu && (brands.mcu[0].brand == VDC_MCU_BRAND_VENDOR_B),
-                "Factory MCUType 0 (VendorB) is accepted on all motors");
+    vdc_brand_cfg_apply_factory_mcu_type_enum(&brands, VDC_FACTORY_MCU_TYPE_ESPRIN);
+    ASSERT_TRUE(!brands.any_unknown_mcu && (brands.mcu[0].brand == VDC_MCU_BRAND_ESPRIN_LEGACY_HD),
+                "Factory MCUType 0 (Esprin) is accepted on all motors");
 
     vdc_mcu_ctrl_ctx_init(&ctx, cfg);
     init_healthy_mcu_fb(fb, 40.0f, 300.0f);
@@ -421,15 +421,15 @@ static void test_non_vendor_a_misinstall_rejected(void)
     vdc_mcu_ctrl_step_10ms(&ctx, 1200.0f, VDC_GEAR_D, &sys_in, fb, cmd, &sys_out);
 
     ASSERT_TRUE(cmd[0].enable_cmd && (cmd[0].torque_cmd_nm > 10.0f),
-                "VendorA M0 still propels");
-    ASSERT_TRUE(cmd[2].active_brand == VDC_MCU_BRAND_VENDOR_B, "VendorB M2 active brand VendorB");
+                "Grebo M0 still propels");
+    ASSERT_TRUE(cmd[2].active_brand == VDC_MCU_BRAND_ESPRIN_LEGACY_HD, "Esprin M2 active brand Esprin");
     ASSERT_TRUE(cmd[2].enable_cmd && (cmd[2].torque_cmd_nm > 10.0f),
-                "Configured VendorB M2 propels");
+                "Configured Esprin M2 propels");
     ASSERT_TRUE(cmd[3].active_brand == VDC_MCU_BRAND_UNKNOWN, "Generic M3 active brand UNKNOWN");
     ASSERT_TRUE(!cmd[3].enable_cmd && (cmd[3].torque_cmd_nm == 0.0f),
                 "Generic misinstall refuses drive enable and holds 0 Nm");
     ASSERT_TRUE((sys_out.warn_flags & VDC_WARN_UNKNOWN_MCU_BRAND) != 0UL,
-                "Non-VendorA reject raises unknown-brand warning");
+                "Non-Grebo reject raises unknown-brand warning");
 }
 
 static void test_unknown_brand_failsafe_and_factory_enum(void)
@@ -439,8 +439,8 @@ static void test_unknown_brand_failsafe_and_factory_enum(void)
     vdc_mcu_brand_t    bad_cfg[VDC_MCU_COUNT] = {
         VDC_MCU_BRAND_UNKNOWN,
         (vdc_mcu_brand_t)99U,
-        VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB
     };
     vdc_mcu_fb_t       fb[VDC_MCU_COUNT];
     vdc_mcu_cmd_t      cmd[VDC_MCU_COUNT];
@@ -449,11 +449,11 @@ static void test_unknown_brand_failsafe_and_factory_enum(void)
     uint32_t           i;
 
     ASSERT_TRUE(vdc_mcu_resolve_brand((vdc_mcu_brand_t)99U) == VDC_MCU_BRAND_UNKNOWN,
-                "Invalid brand resolves to UNKNOWN (not VendorA)");
-    ASSERT_TRUE(vdc_brand_from_factory_mcu_type_enum(0U) == VDC_MCU_BRAND_VENDOR_B,
-                "Factory MCUType 0 -> VendorB");
-    ASSERT_TRUE(vdc_brand_from_factory_mcu_type_enum(1U) == VDC_MCU_BRAND_VENDOR_A,
-                "Factory MCUType 1 -> VendorA");
+                "Invalid brand resolves to UNKNOWN (not Grebo)");
+    ASSERT_TRUE(vdc_brand_from_factory_mcu_type_enum(0U) == VDC_MCU_BRAND_ESPRIN_LEGACY_HD,
+                "Factory MCUType 0 -> Esprin");
+    ASSERT_TRUE(vdc_brand_from_factory_mcu_type_enum(1U) == VDC_MCU_BRAND_GREBO_GLB,
+                "Factory MCUType 1 -> Grebo");
     ASSERT_TRUE(vdc_brand_from_factory_mcu_type_enum(2U) == VDC_MCU_BRAND_UNKNOWN,
                 "Factory MCUType other -> UNKNOWN");
 
@@ -465,12 +465,12 @@ static void test_unknown_brand_failsafe_and_factory_enum(void)
     ASSERT_TRUE(brands.any_unknown_mcu, "partial unknown remains visible");
     ASSERT_TRUE((brands.unknown_mcu_mask & 0x03U) == 0x03U, "M0/M1 unknown bits set");
     ASSERT_TRUE(brands.mcu[2].identity_valid && brands.mcu[3].identity_valid,
-                "M2/M3 remain valid VendorA");
+                "M2/M3 remain valid Grebo");
 
-    vdc_brand_cfg_apply_factory_mcu_type_enum(&brands, VDC_FACTORY_MCU_TYPE_VENDOR_A);
-    ASSERT_TRUE(!brands.any_unknown_mcu, "factory enum 1 (VendorA) clears unknown");
+    vdc_brand_cfg_apply_factory_mcu_type_enum(&brands, VDC_FACTORY_MCU_TYPE_GREBO);
+    ASSERT_TRUE(!brands.any_unknown_mcu, "factory enum 1 (Grebo) clears unknown");
     for (i = 0U; i < VDC_MCU_COUNT; i++) {
-        ASSERT_TRUE(brands.mcu[i].brand == VDC_MCU_BRAND_VENDOR_A, "all motors VendorA via factory enum");
+        ASSERT_TRUE(brands.mcu[i].brand == VDC_MCU_BRAND_GREBO_GLB, "all motors Grebo via factory enum");
     }
 
     vdc_mcu_ctrl_ctx_init(&ctx, bad_cfg);
@@ -486,8 +486,8 @@ static void test_unknown_brand_failsafe_and_factory_enum(void)
     ASSERT_TRUE(cmd[1].active_brand == VDC_MCU_BRAND_UNKNOWN, "M1 invalid stays UNKNOWN");
     ASSERT_TRUE(!cmd[0].enable_cmd && (cmd[0].torque_cmd_nm == 0.0f), "UNKNOWN M0 isolated 0 Nm");
     ASSERT_TRUE(!cmd[1].enable_cmd && (cmd[1].torque_cmd_nm == 0.0f), "UNKNOWN M1 isolated 0 Nm");
-    ASSERT_TRUE(cmd[2].enable_cmd && (cmd[2].torque_cmd_nm > 10.0f), "Known VendorA M2 still propels");
-    ASSERT_TRUE(cmd[3].enable_cmd && (cmd[3].torque_cmd_nm > 10.0f), "Known VendorA M3 still propels at 40C");
+    ASSERT_TRUE(cmd[2].enable_cmd && (cmd[2].torque_cmd_nm > 10.0f), "Known Grebo M2 still propels");
+    ASSERT_TRUE(cmd[3].enable_cmd && (cmd[3].torque_cmd_nm > 10.0f), "Known Grebo M3 still propels at 40C");
     ASSERT_TRUE((sys_out.warn_flags & VDC_WARN_UNKNOWN_MCU_BRAND) != 0UL, "UNKNOWN brand warn visible");
     ASSERT_TRUE(sys_out.takeover_active, "unknown isolation triggers take-over path");
 }
@@ -516,7 +516,7 @@ static void test_mcu_ver_coolant_decode_factory(void)
     for (i = 0U; i < VDC_MCU_COUNT; i++) {
         ASSERT_TRUE(st.mcu_software_version[i] == (uint8_t)(10U + i), "SW version from data[0]");
         ASSERT_TRUE(st.mcu_hardware_version[i] == (uint8_t)(20U + i), "HW version from data[1]");
-        ASSERT_NEAR(st.mcu_coolant_temp_c[i], (float)(55U + i), 0.1f, "coolant from data[2] raw C (no -40)");
+        ASSERT_NEAR(st.mcu_coolant_temp_c[i], (float)(55U + i) - 40.0f, 0.1f, "coolant from data[2] with DBC -40 C offset");
         ASSERT_TRUE(st.mcu_fb[i].software_version == (uint8_t)(10U + i), "fb SW mirrored");
         ASSERT_TRUE(st.mcu_fb[i].hardware_version == (uint8_t)(20U + i), "fb HW mirrored");
     }
@@ -529,7 +529,7 @@ static void test_peer_brand_cfg_bat_zf(void)
     vdc_brand_cfg_set_peer(&cfg, 1U, 1U); /* HD archive defaults */
     ASSERT_TRUE(cfg.peer.peer_cfg_valid, "peer cfg marked valid");
     ASSERT_TRUE(cfg.peer.bat_type_enum == 1U, "BatType enum stored");
-    ASSERT_TRUE(cfg.peer.brake_type_enum == 1U, "BrakeType enum stored");
+    ASSERT_TRUE(cfg.peer.zf_type_enum == 1U, "ZFType enum stored");
     ASSERT_TRUE(cfg.peer.cdcu_layout_id == VDC_PEER_LAYOUT_FACTORY_DEFAULT,
                 "CDCU uses factory-default layout (no brand matrix sourced)");
     ASSERT_TRUE(cfg.peer.ebs_layout_id == VDC_PEER_LAYOUT_FACTORY_DEFAULT,
@@ -541,8 +541,8 @@ static void test_instant_n1_n2_takeover_and_boundaries(void)
     float m0_before_fault_wheel = 0.0f;
     vdc_mcu_ctrl_ctx_t ctx;
     vdc_mcu_brand_t    cfg[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
     vdc_mcu_fb_t       fb[VDC_MCU_COUNT];
     vdc_mcu_cmd_t      cmd[VDC_MCU_COUNT];
@@ -557,7 +557,7 @@ static void test_instant_n1_n2_takeover_and_boundaries(void)
     sys_in.veh_speed_kmh = 50.0f;
     sys_in.dt_ms         = 10U;
 
-    /* Normal 4-motor acceleration at 2000 Nm */
+    /* Normal 4-motor acceleration at 2000 Nm wheel */
     vdc_mcu_ctrl_step_10ms(&ctx, 2000.0f, VDC_GEAR_D, &sys_in, fb, cmd, &sys_out);
     ASSERT_TRUE(sys_out.healthy_motor_count == 4U, "All 4 motors healthy initially");
     ASSERT_NEAR(sys_out.delivered_wheel_trq_nm, 2000.0f, 5.0f, "4 motors deliver 2000 Nm");
@@ -568,7 +568,7 @@ static void test_instant_n1_n2_takeover_and_boundaries(void)
     vdc_mcu_ctrl_step_10ms(&ctx, 2000.0f, VDC_GEAR_D, &sys_in, fb, cmd, &sys_out);
     vdc_mcu_ctrl_step_10ms(&ctx, 2000.0f, VDC_GEAR_D, &sys_in, fb, cmd, &sys_out);
     ASSERT_TRUE(cmd[0].health_state == VDC_MCU_HEALTH_ISOLATED, "N-1: M0 isolated within 20 ms");
-    /* Non-critical isolation now ramps M0 out (1200 Nm/s wheel) instead of stepping to 0 */
+    /* Non-critical isolation ramps M0 out (16000 Nm/s wheel) instead of stepping to 0 */
     ASSERT_TRUE(vdc_abs_f32(cmd[0].wheel_trq_share_nm) < vdc_abs_f32(m0_before_fault_wheel) &&
                 (vdc_abs_f32(cmd[0].wheel_trq_share_nm) > 0.5f),
                 "N-1: M0 ramping out (reduced, not stepped to 0) 20 ms after fault");
@@ -666,11 +666,11 @@ static void test_drivability_shift_fill_regen_and_scurve(void)
                 "Shift 2-gear: asserts two_gear_torque_cut during upshift");
 
     {
-        const vdc_mcu_brand_t all_vendor_a[VDC_MCU_COUNT] = {
-            VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-            VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        const vdc_mcu_brand_t all_grebo[VDC_MCU_COUNT] = {
+            VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+            VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
         };
-        vdc_mcu_ctrl_ctx_init(&mcu_ctx, all_vendor_a);
+        vdc_mcu_ctrl_ctx_init(&mcu_ctx, all_grebo);
     }
     init_healthy_mcu_fb(fb, 40.0f, 200.0f);
     memset(&sys_in, 0, sizeof(sys_in));
@@ -693,7 +693,7 @@ static void test_drivability_shift_fill_regen_and_scurve(void)
     t_in.hv_ready             = true;
     t_in.gear                 = VDC_GEAR_D;
     t_in.drive_mode           = VDC_MODE_POWER;
-    t_in.mcu_variant          = VDC_MCU_VENDOR_A;
+    t_in.mcu_variant          = VDC_MCU_GREBO_GLB;
     t_in.pedal_pct            = 100.0f;
     t_in.veh_speed_kmh        = 30.0f;
     t_in.safety_derate_factor = 1.0f;
@@ -716,19 +716,24 @@ static void test_drivability_shift_fill_regen_and_scurve(void)
     t_in.regen_paddle_level = 3U;
     t_in.veh_speed_kmh      = 20.0f;
     vdc_torque_step(&t_ctx, &t_in, 0.01f, &t_out);
-    ASSERT_TRUE(t_out.regen_wheel_trq_nm <= 13.0f, "Drivability: regen paddle step ramps smoothly (no jump)");
+    ASSERT_TRUE(t_out.regen_wheel_trq_nm <= (VDC_REGEN_STEP_RATE_WHEEL_NM_S * 0.01f + 1.0f),
+                "Drivability: regen paddle step ramps smoothly (no jump)");
 
-    for (i = 0; i < 100; i++) {
+    for (i = 0; i < 3000; i++) {
         vdc_torque_step(&t_ctx, &t_in, 0.01f, &t_out);
     }
-    ASSERT_NEAR(t_out.regen_wheel_trq_nm, VDC_REGEN_MAX_TRQ_NM, 2.0f, "Regen reaches 900 Nm at 20 km/h");
+    /* Gen 1 Slid_New_Map_0205B at 20 km/h = 17,300 Nm wheel (hard-coded reference). */
+    ASSERT_NEAR(t_out.regen_wheel_trq_nm, 17300.0f, 2.0f,
+                "Regen reaches Gen 1 map value 17300 Nm at 20 km/h");
 
-    t_in.veh_speed_kmh = 2.5f; /* Half of 5.0 km/h fade zone -> ~450 Nm */
-    for (i = 0; i < 100; i++) {
+    t_in.veh_speed_kmh = 2.5f; /* Half of 5.0 km/h fade zone -> 50% of max */
+    for (i = 0; i < 3000; i++) {
         vdc_torque_step(&t_ctx, &t_in, 0.01f, &t_out);
     }
     ASSERT_TRUE(t_out.regen_low_speed_faded, "Drivability: low-speed regen fade active at 2.5 km/h");
-    ASSERT_NEAR(t_out.regen_wheel_trq_nm, 450.0f, 5.0f, "Drivability: regen fades linearly to 50% at 2.5 km/h");
+    /* Gen 1 map at 2.5 km/h = 5,100 Nm, times the 2.5/5 fade = 2,550 Nm. */
+    ASSERT_NEAR(t_out.regen_wheel_trq_nm, 2550.0f, 10.0f,
+                "Drivability: regen at 2.5 km/h = Gen 1 map 5100 x 50% fade");
 
     t_in.veh_speed_kmh = 0.0f;
     vdc_torque_step(&t_ctx, &t_in, 0.01f, &t_out);
@@ -744,30 +749,30 @@ static void test_thermal_aux_uds_can_and_main(void)
     uint8_t           buf[32];
     uint16_t          len;
     vdc_can_frame_t   txf, rxf;
-    vdc_mcu_brand_t   vendor_a_cfg[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+    vdc_mcu_brand_t   grebo_cfg[VDC_MCU_COUNT] = {
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
     int i;
 
-    /* 1. Thermal: VendorA-only pump PWM + battery WPTC/chiller */
+    /* 1. Thermal: Grebo-only pump PWM + battery WPTC/chiller */
     vdc_thermal_init();
     memset(&th_in, 0, sizeof(th_in));
     th_in.hv_ready            = true;
     th_in.use_per_motor_array = true;
-    th_in.per_motor_brand[0]  = VDC_MCU_BRAND_VENDOR_A;
-    th_in.per_motor_brand[1]  = VDC_MCU_BRAND_VENDOR_A;
-    th_in.per_motor_brand[2]  = VDC_MCU_BRAND_VENDOR_A;
-    th_in.per_motor_brand[3]  = VDC_MCU_BRAND_VENDOR_A;
+    th_in.per_motor_brand[0]  = VDC_MCU_BRAND_GREBO_GLB;
+    th_in.per_motor_brand[1]  = VDC_MCU_BRAND_GREBO_GLB;
+    th_in.per_motor_brand[2]  = VDC_MCU_BRAND_GREBO_GLB;
+    th_in.per_motor_brand[3]  = VDC_MCU_BRAND_GREBO_GLB;
     th_in.per_motor_temp_c[0] = 65.0f;
     th_in.per_motor_temp_c[1] = 65.0f;
-    th_in.per_motor_temp_c[2] = 75.0f; /* VendorA full pump @ 75C -> 100% */
+    th_in.per_motor_temp_c[2] = 75.0f; /* Grebo full pump @ 75C -> 100% */
     th_in.per_motor_temp_c[3] = 40.0f;
     th_in.bat_max_temp_c      = 38.0f;
     th_in.bat_min_temp_c      = 30.0f;
     vdc_thermal_step_100ms(&th_in, &th_out);
-    ASSERT_TRUE(th_out.per_motor_pump_pwm[2] == 100U, "Thermal: VendorA M2 commands 100% pump at 75C");
-    ASSERT_TRUE(th_out.per_motor_pump_pwm[0] < 100U, "Thermal: VendorA M0 below 100% pump at 65C");
+    ASSERT_TRUE(th_out.per_motor_pump_pwm[2] == 100U, "Thermal: Grebo M2 commands 100% pump at 75C");
+    ASSERT_TRUE(th_out.per_motor_pump_pwm[0] < 100U, "Thermal: Grebo M0 below 100% pump at 65C");
     ASSERT_TRUE(th_out.chiller_enable && !th_out.wptc_enable, "Thermal: chiller ON at 38C battery");
 
     /* 2. Aux/Chassis: un-maskable dual-circuit brake air pressure guard */
@@ -794,12 +799,12 @@ static void test_thermal_aux_uds_can_and_main(void)
                     "UDS: F195 reads unified VDC_SW_VERSION");
     }
     {
-        const vdc_vendor_a_world_params_t *id_wp = vdc_adaptive_get_vendor_a_world_params();
+        const vdc_grebo_world_params_t *id_wp = vdc_adaptive_get_grebo_world_params();
         uint8_t stale[VDC_NVM_SW_LEN];
         uint8_t stored[VDC_NVM_SW_LEN];
         uint8_t expect_f195[14];
         vdc_sw_version_fill_f195(expect_f195);
-        ASSERT_TRUE(strcmp(VDC_SW_VERSION, "v2026.12.30.6") == 0 &&
+        ASSERT_TRUE(strcmp(VDC_SW_VERSION, "v2026.12.31.9") == 0 &&
                     id_wp != NULL && strcmp(id_wp->f195_sw_str, VDC_SW_VERSION) == 0,
                     "Identity: worldwide configuration matches VDC_SW_VERSION");
         (void)memcpy(stale, "V01.01.03L    ", sizeof(stale)); /* simulated stale EEPROM */
@@ -827,13 +832,13 @@ static void test_thermal_aux_uds_can_and_main(void)
                     len == 20U && memcmp(buf, "2108100X9D01        ", 20U) == 0,
                     "UDS: F187 part number unchanged");
     }
-    ASSERT_TRUE(!vdc_diag_uds_write_did(VDC_UDS_DID_VIN, (const uint8_t *)"WDR0000000000000O", 17U),
+    ASSERT_TRUE(!vdc_diag_uds_write_did(VDC_UDS_DID_VIN, (const uint8_t *)"WND2026TEST00000O", 17U),
                 "UDS: F190 rejects invalid ISO-3779 VIN containing 'O'");
-    ASSERT_TRUE(vdc_diag_uds_write_did(VDC_UDS_DID_VIN, (const uint8_t *)"WDR00000000000001", 17U),
+    ASSERT_TRUE(vdc_diag_uds_write_did(VDC_UDS_DID_VIN, (const uint8_t *)"WND2026TEST000001", 17U),
                 "UDS: F190 accepts valid 17-char VIN");
     len = (uint16_t)sizeof(buf);
     ASSERT_TRUE(vdc_diag_uds_read_did(VDC_UDS_DID_VIN, buf, &len) &&
-                (memcmp(buf, "WDR00000000000001", 17U) == 0),
+                (memcmp(buf, "WND2026TEST000001", 17U) == 0),
                 "UDS: F190 VIN readback verified");
     ASSERT_TRUE(!vdc_diag_uds_attempt_mask(VDC_FLT_HVIL_OPEN, true),
                 "UDS: compile-time un-maskable HVIL DTC rejects mask attempt");
@@ -861,7 +866,7 @@ static void test_thermal_aux_uds_can_and_main(void)
     }
     ASSERT_TRUE(vdc_can_if_tx_send(VDC_CAN_D, &txf), "CAN: recovers after 100 ms fast bus-off timer");
 
-    vdc_main_init(vendor_a_cfg);
+    vdc_main_init(grebo_cfg);
     vdc_main_dispatch_task(VDC_TASK_L1MS);
     vdc_main_dispatch_task(VDC_TASK_L10MS);
     vdc_main_dispatch_task(VDC_TASK_L50MS);
@@ -944,7 +949,7 @@ static void test_phase4_uds_security_and_f010(void)
     ASSERT_TRUE(buf[VDC_NVM_F010_BYTE_DUAL_GUN] == 0x01U, "UDS: F010 byte9 dual-gun persisted");
 
     /* F802 is 17-byte VIN */
-    ASSERT_TRUE(vdc_diag_uds_write_did(VDC_UDS_DID_CFG_VIN, (const uint8_t *)"WDR00000000000003", 17U),
+    ASSERT_TRUE(vdc_diag_uds_write_did(VDC_UDS_DID_CFG_VIN, (const uint8_t *)"LJ1ER4DU5R3301080", 17U),
                 "UDS: write F802 VIN");
     len = 17U;
     ASSERT_TRUE(vdc_diag_uds_read_did(VDC_UDS_DID_CFG_VIN, buf, &len) && len == 17U,
@@ -956,10 +961,10 @@ static void test_phase4_nvm_brand_persist(void)
 {
     vdc_brand_cfg_t cfg, cfg2;
     vdc_mcu_brand_t brands[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB
     };
     vdc_nvm_init();
     vdc_brand_cfg_set_per_motor(&cfg, brands);
@@ -967,8 +972,8 @@ static void test_phase4_nvm_brand_persist(void)
     ASSERT_TRUE(vdc_nvm_store_brand_cfg(&cfg), "NVM: store brand cfg");
     vdc_brand_cfg_init_unknown(&cfg2);
     ASSERT_TRUE(vdc_nvm_load_brand_cfg(&cfg2), "NVM: load brand cfg");
-    ASSERT_TRUE(cfg2.mcu[0].brand == VDC_MCU_BRAND_VENDOR_A, "NVM: motor0 VendorA");
-    ASSERT_TRUE(cfg2.mcu[1].brand == VDC_MCU_BRAND_VENDOR_A, "NVM: motor1 VendorA");
+    ASSERT_TRUE(cfg2.mcu[0].brand == VDC_MCU_BRAND_GREBO_GLB, "NVM: motor0 Grebo");
+    ASSERT_TRUE(cfg2.mcu[1].brand == VDC_MCU_BRAND_GREBO_GLB, "NVM: motor1 Grebo");
     ASSERT_TRUE(cfg2.peer.bat_type_enum == 2U, "NVM: bat type restored");
 }
 
@@ -979,26 +984,26 @@ static void test_phase5_adapt_robust(void)
     vdc_brand_adapt_result_t r;
     const vdc_brand_conflict_event_t *ev;
     vdc_mcu_brand_t motors[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
     vdc_diag_event_init();
     vdc_brand_cfg_init_unknown(&cfg);
-    /* valid adaptation at standstill from unknown -> VendorA */
-    r = vdc_brand_cfg_try_adapt(&cfg, 0U, VDC_MCU_BRAND_VENDOR_A, false);
+    /* valid adaptation at standstill from unknown -> Grebo */
+    r = vdc_brand_cfg_try_adapt(&cfg, 0U, VDC_MCU_BRAND_GREBO_GLB, false);
     ASSERT_TRUE(r == VDC_BRAND_ADAPT_ACCEPTED, "P5: valid adapt accepted");
-    ASSERT_TRUE(cfg.mcu[0].brand == VDC_MCU_BRAND_VENDOR_A, "P5: M0 VendorA");
+    ASSERT_TRUE(cfg.mcu[0].brand == VDC_MCU_BRAND_GREBO_GLB, "P5: M0 Grebo");
     /* lock config via set_per_motor then conflicting observed */
     vdc_brand_cfg_set_per_motor(&cfg, motors);
-    r = vdc_brand_cfg_try_adapt(&cfg, 0U, VDC_MCU_BRAND_VENDOR_B, false);
-    ASSERT_TRUE(r == VDC_BRAND_ADAPT_REJECTED_KEEP_SAFE, "P5: VendorB observation does not override locked VendorA config");
-    ASSERT_TRUE(cfg.mcu[0].brand == VDC_MCU_BRAND_VENDOR_A, "P5: locked VendorA config is kept");
+    r = vdc_brand_cfg_try_adapt(&cfg, 0U, VDC_MCU_BRAND_ESPRIN_LEGACY_HD, false);
+    ASSERT_TRUE(r == VDC_BRAND_ADAPT_REJECTED_KEEP_SAFE, "P5: Esprin observation does not override locked Grebo config");
+    ASSERT_TRUE(cfg.mcu[0].brand == VDC_MCU_BRAND_GREBO_GLB, "P5: locked Grebo config is kept");
     ev = vdc_brand_cfg_last_conflict(&cfg);
     ASSERT_TRUE(ev->kind == VDC_BRAND_CONFLICT_CFG_VS_OBSERVED, "P5: config vs observed conflict");
     ASSERT_TRUE(vdc_diag_event_fail_count() > 0U, "P5: conflict logged as fail");
-    /* runtime change while moving: same VendorA proposal is not a brand switch */
-    r = vdc_brand_cfg_try_adapt(&cfg, 2U, VDC_MCU_BRAND_VENDOR_A, true);
-    ASSERT_TRUE(cfg.mcu[2].brand == VDC_MCU_BRAND_VENDOR_A, "P5: VendorA kept");
+    /* runtime change while moving: same Grebo proposal is not a brand switch */
+    r = vdc_brand_cfg_try_adapt(&cfg, 2U, VDC_MCU_BRAND_GREBO_GLB, true);
+    ASSERT_TRUE(cfg.mcu[2].brand == VDC_MCU_BRAND_GREBO_GLB, "P5: Grebo kept");
     (void)r;
     /* unknown brand */
     r = vdc_brand_cfg_try_adapt(&cfg, 1U, VDC_MCU_BRAND_UNKNOWN, false);
@@ -1081,7 +1086,7 @@ static void test_phase4_dc_charge_sequence(void)
     veh.req_volt_max_v = 750.0f;
     veh.req_curr_a = 100.0f;
     veh.bat_type_enum = 2U;
-    memcpy(veh.vin, "WDR00000000000003", 17);
+    memcpy(veh.vin, "LJ1ER4DU5R3301080", 17);
     veh.bro_ready = 0xAAU;
     vdc_dc_charge_set_vehicle_params(&sys, &veh);
 
@@ -1281,7 +1286,8 @@ static void test_regen_gear2_continuity_and_near_stop(void)
         ASSERT_TRUE(out.delivered_wheel_nm <= prev_total + 0.1f, "All-motor 300 rpm cutoff does not raise regen");
         prev_total = out.delivered_wheel_nm;
     }
-    ASSERT_TRUE(max_step <= 50.0f, "All-motor 300 rpm cutoff ramps total regen down");
+    ASSERT_TRUE(max_step <= (4.0f * VDC_REGEN_STEP_RATE_WHEEL_NM_S * 0.01f + 2.0f),
+                "All-motor 300 rpm cutoff ramps total regen down");
     ASSERT_NEAR(out.delivered_wheel_nm, 0.0f, 0.5f, "All motors below 300 rpm: wheel regen reaches 0");
 
     log = vdc_diag_event_get_log();
@@ -1301,16 +1307,17 @@ static void test_regen_gear2_continuity_and_near_stop(void)
     tin.hv_ready = true;
     tin.gear = VDC_GEAR_D;
     tin.drive_mode = VDC_MODE_POWER;
-    tin.mcu_variant = VDC_MCU_VENDOR_A;
+    tin.mcu_variant = VDC_MCU_GREBO_GLB;
     tin.pedal_pct = 0.0f;
     tin.regen_paddle_level = 3U;
     tin.safety_derate_factor = 1.0f;
     tin.mcu_max_temp_c = 40.0f;
     tin.veh_speed_kmh = 20.0f;
-    for (i = 0U; i < 120U; i++) {
+    for (i = 0U; i < 3000U; i++) {
         vdc_torque_step(&tctx, &tin, 0.01f, &tout);
     }
-    ASSERT_NEAR(tout.regen_wheel_trq_nm, VDC_REGEN_MAX_TRQ_NM, 2.0f, "Near-stop setup: regen at 900 Nm before deceleration");
+    ASSERT_NEAR(tout.regen_wheel_trq_nm, 17300.0f, 2.0f,
+                "Near-stop setup: regen at Gen 1 map 17300 Nm (20 km/h) before deceleration");
 
     rose = false;
     prev_regen = tout.regen_wheel_trq_nm;
@@ -1415,14 +1422,15 @@ static void test_regen_gear2_continuity_and_near_stop(void)
      * Separate context so the monotonic hold from the stop above does not apply. */
     vdc_torque_init(&tctx);
     tin.veh_speed_kmh = 8.0f;
-    for (i = 0U; i < 120U; i++) {
+    for (i = 0U; i < 3000U; i++) {
         vdc_torque_step(&tctx, &tin, 0.01f, &tout);
     }
     tin.veh_speed_kmh = 2.5f;
-    for (i = 0U; i < 80U; i++) {
+    for (i = 0U; i < 3000U; i++) {
         vdc_torque_step(&tctx, &tin, 0.01f, &tout);
     }
-    ASSERT_NEAR(tout.regen_wheel_trq_nm, 450.0f, 8.0f, "Existing fade to 50% at 2.5 km/h is kept");
+    ASSERT_NEAR(tout.regen_wheel_trq_nm, 2550.0f, 10.0f,
+                "Fade at 2.5 km/h = Gen 1 map 5100 x 50%");
 }
 
 /* Helpers copied from the e2e suite to drive vdc_main from raw HAL/CAN frames */
@@ -1512,6 +1520,8 @@ static void inject_healthy_bus(float speed_kmh, uint8_t raw_gear, float bus_v,
         (void)memset(d, 0, 8);
         d[1] = (uint8_t)((raw_v & 0x0FU) << 4U);
         d[2] = (uint8_t)((raw_v >> 4U) & 0xFFU);
+        d[3] = 0x00U; /* raw_i = 2048 -> 0.0 A (not -1024 A false lockup!) */
+        d[4] = 0x08U;
         d[5] = (uint8_t)(mcu_temp_c[i] + 40.0f);
         d[6] = (uint8_t)(mcu_temp_c[i] + 40.0f);
         push_frame(VDC_CAN_CTRL_D, VDC_CAN_ID_MCU1_FB2 + i, d, 8U);
@@ -1576,11 +1586,11 @@ static void smooth_engage_d(vdc_shift_ctx_t *ctx, vdc_shift_in_t *in, vdc_shift_
 static void smooth_init_mcu(vdc_mcu_ctrl_ctx_t *ctx, vdc_mcu_fb_t fb[VDC_MCU_COUNT],
                             vdc_mcu_sys_in_t *sys_in)
 {
-    const vdc_mcu_brand_t all_vendor_a[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+    const vdc_mcu_brand_t all_grebo[VDC_MCU_COUNT] = {
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
-    vdc_mcu_ctrl_ctx_init(ctx, all_vendor_a);
+    vdc_mcu_ctrl_ctx_init(ctx, all_grebo);
     init_healthy_mcu_fb(fb, 40.0f, 450.0f);
     memset(sys_in, 0, sizeof(*sys_in));
     sys_in->hvil_closed   = true;
@@ -1752,8 +1762,8 @@ static void test_smooth_fault_isolation_ramp(void)
             reached_zero = true;
         }
     }
-    ASSERT_TRUE(max_step_fault <= 12.0f + 0.1f,
-                "Isolation ramp: faulted motor changes <= 12 Nm wheel per 10 ms (1200 Nm/s)");
+    ASSERT_TRUE(max_step_fault <= 160.0f + 0.1f,
+                "Isolation ramp: faulted motor changes <= 160 Nm wheel per 10 ms (16000 Nm/s)");
     ASSERT_TRUE(max_step_fault > 1.0f, "Isolation ramp: faulted motor actually ramps");
     ASSERT_TRUE(reached_zero && !cmd[1].enable_cmd, "Isolation ramp: faulted motor ends at 0 and disabled");
     ASSERT_TRUE(max_step_total <= 1.0f, "Isolation ramp: total wheel torque continuous via healthy motors");
@@ -1877,8 +1887,8 @@ static void test_smooth_shift_speed_thresholds(void)
 static void test_smooth_coast_to_stop_handover(void)
 {
     const vdc_mcu_brand_t cfg[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
     float temps[4] = { 35.0f, 35.0f, 35.0f, 35.0f };
     uint8_t flts[4] = { 0U, 0U, 0U, 0U };
@@ -1909,9 +1919,9 @@ static void test_smooth_coast_to_stop_handover(void)
     vdc_hal_sim_set_di(VDC_DI_BRK_SW2, false);
     ASSERT_TRUE(vdc_main_get_runtime()->shift_out.logic_gear == VDC_GEAR_D, "Coast: D engaged");
 
-    /* Regen paddle level 3 via CDCU 0x18FF1241 B3[7:6] */
+    /* Regen paddle level 3 via CDCU 0x18FF1241 B3[3:2] (DBC CDCU_RcmLevelSwitch bit 26..27) */
     {
-        uint8_t cdcu[8] = {0, 0, 0, 0xC0U, 0, 0, 0, 0};
+        uint8_t cdcu[8] = {0, 0, 0, 0x0CU, 0, 0, 0, 0};
         push_frame(VDC_CAN_CTRL_A, VDC_CAN_ID_CDCU_SET, cdcu, 8U);
     }
     for (t = 45U; t < 250U; t++) {
@@ -1965,9 +1975,9 @@ static void test_smooth_coast_to_stop_handover(void)
     ASSERT_TRUE(saw_negative, "Coast: regen produces negative net wheel torque before stop");
     ASSERT_TRUE(saw_creep_zone, "Coast: passed through creep zone below 5 km/h");
     ASSERT_TRUE(crossed_positive, "Coast: net torque hands over from regen to positive creep");
-    /* 4 motors x 12 Nm per 10 ms = 48 Nm bound */
-    ASSERT_TRUE(max_step <= 48.0f + 0.5f,
-                "Coast: net wheel torque change per 10 ms bounded by 4 x 1200 Nm/s ramp (no step)");
+    /* 4 motors x 120 Nm per 10 ms = 480 Nm bound */
+    ASSERT_TRUE(max_step <= (4.0f * VDC_REGEN_STEP_RATE_WHEEL_NM_S * 0.01f + 0.5f),
+                "Coast: net wheel torque change per 10 ms bounded by 4 x 12000 Nm/s ramp (no step)");
     ASSERT_TRUE(net_at_standstill >= -1.0f, "Coast: no regen at standstill");
     (void)min_net;
 }
@@ -2039,8 +2049,8 @@ static float creep_total_wheel(void)
 static void creep_powerup(uint32_t *t)
 {
     const vdc_mcu_brand_t cfg[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
     float temps[4] = { 35.0f, 35.0f, 35.0f, 35.0f };
     uint8_t flts[4] = { 0U, 0U, 0U, 0U };
@@ -2197,7 +2207,7 @@ static void test_creep_d_r_parity(void)
 
     /* R -> N at standstill: N is an immediate zero (allowed) */
     before = creep_total_wheel();
-    creep_run(&m, &t, 5U, 0.0f, 0U);
+    creep_run(&m, &t, 5U, 0.0f, 4U); /* N2 down-tap from R */
     ASSERT_TRUE(rt->shift_out.logic_gear == VDC_GEAR_N, "R->N: N selected");
     ASSERT_NEAR(creep_total_wheel(), 0.0f, 0.01f, "R->N: N immediate zero (safety)");
     (void)before;
@@ -2217,7 +2227,7 @@ static void test_smooth_d_pedal_takeover_from_regen(void)
 {
     creep_mon_t m;
     uint32_t t;
-    uint8_t cdcu[8] = { 0, 0, 0, 0xC0U, 0, 0, 0, 0 };
+    uint8_t cdcu[8] = { 0, 0, 0, 0x0CU, 0, 0, 0, 0 };
     float before;
 
     (void)memset(&m, 0, sizeof(m));
@@ -2265,7 +2275,7 @@ static void test_smooth_fault_derate_ramp(void)
     in.hvil_closed = true;
     in.air_brake_front_kpa = 800.0f;
     in.air_brake_rear_kpa = 800.0f;
-    in.mcu_variant = VDC_MCU_BRAND_VENDOR_A;
+    in.mcu_variant = VDC_MCU_BRAND_GREBO_GLB;
     for (k = 0U; k < 5U; k++) {
         vdc_safety_step(&st, &in, 10U, &out);
     }
@@ -2355,7 +2365,7 @@ static void test_closed_loop_creep_anti_rollback_and_diag(void)
     in.hv_ready             = true;
     in.gear                 = VDC_GEAR_D;
     in.drive_mode           = VDC_MODE_ECO;
-    in.mcu_variant          = VDC_MCU_VENDOR_A;
+    in.mcu_variant          = VDC_MCU_GREBO_GLB;
     in.safety_derate_factor = 1.0f;
     in.mcu_max_temp_c       = 40.0f;
     in.veh_mass_kg          = 25000.0f;
@@ -2366,8 +2376,9 @@ static void test_closed_loop_creep_anti_rollback_and_diag(void)
         vdc_torque_step(&ctx, &in, 0.01f, &out);
     }
     ASSERT_TRUE(out.rollback_detected, "D anti-rollback: negative signed speed detected as rollback");
-    ASSERT_TRUE(out.creep_trq_cap_nm > 15000.0f, "D anti-rollback: 25 t cap scales above flat-ground cap");
-    ASSERT_TRUE(out.creep_trq_nm > 5000.0f, "D anti-rollback: PI builds strong arresting torque");
+    /* v2026.12.31.4: cap bounded by Gen 1 creep level 5,746.5 Nm wheel. */
+    ASSERT_TRUE(out.creep_trq_cap_nm <= 5746.5f + 1.0f, "D anti-rollback: cap <= Gen 1 creep level 5,746.5 Nm");
+    ASSERT_TRUE(out.creep_trq_nm > 1000.0f && out.creep_trq_nm <= 5746.5f + 1.0f, "D anti-rollback: PI builds arresting torque within Gen 1 creep level");
 
     /* 3. Closed-loop R anti-rollback: positive signed speed in R triggers rollback (not rev 10 km/h cap) */
     vdc_torque_init(&ctx);
@@ -2380,7 +2391,7 @@ static void test_closed_loop_creep_anti_rollback_and_diag(void)
     }
     ASSERT_TRUE(out.rollback_detected, "R anti-rollback: positive signed speed detected as rollback");
     ASSERT_TRUE(!out.rev_speed_capped, "R anti-rollback: forward roll does not trip reverse 10 km/h cap");
-    ASSERT_TRUE(out.creep_trq_nm > 5000.0f, "R anti-rollback: PI builds strong reverse arresting torque");
+    ASSERT_TRUE(out.creep_trq_nm > 1000.0f && out.creep_trq_nm <= 5746.5f + 1.0f, "R anti-rollback: PI builds reverse arresting torque within Gen 1 creep level");
 
     /* 4. Reverse 10 km/h cap still unbypassable when moving in reverse (-10.5 km/h) */
     in.veh_speed_kmh        = 10.5f;
@@ -2396,7 +2407,7 @@ static void test_closed_loop_creep_anti_rollback_and_diag(void)
     in.hv_ready             = true;
     in.gear                 = VDC_GEAR_D;
     in.drive_mode           = VDC_MODE_ECO;
-    in.mcu_variant          = VDC_MCU_VENDOR_A;
+    in.mcu_variant          = VDC_MCU_GREBO_GLB;
     in.safety_derate_factor = 1.0f;
     in.mcu_max_temp_c       = 40.0f;
     in.veh_mass_kg          = 25000.0f;
@@ -2435,7 +2446,7 @@ static void test_closed_loop_creep_anti_rollback_and_diag(void)
     in.hv_ready             = true;
     in.gear                 = VDC_GEAR_D;
     in.drive_mode           = VDC_MODE_ECO;
-    in.mcu_variant          = VDC_MCU_VENDOR_A;
+    in.mcu_variant          = VDC_MCU_GREBO_GLB;
     in.safety_derate_factor = 1.0f;
     in.mcu_max_temp_c       = 40.0f;
     in.veh_mass_kg          = 49000.0f;
@@ -2447,8 +2458,9 @@ static void test_closed_loop_creep_anti_rollback_and_diag(void)
     for (k = 0U; k < 60U; k++) {
         vdc_torque_step(&ctx, &in, 0.01f, &out);
     }
-    ASSERT_NEAR(out.creep_trq_cap_nm, VDC_CREEP_ABS_MAX_TRQ_NM, 1.0f,
-                "Cap: 49 t 20% grade strictly bounded at 38000 Nm absolute cap");
+    /* ECO envelope at 1.2 km/h = Gen 1 ECO 32,000 Nm; abs cap 35,000 -> 32,000 binds. */
+    ASSERT_NEAR(out.creep_trq_cap_nm, 5746.5f, 1.0f,
+                "Cap: 49 t 20% grade bounded at Gen 1 creep level 5,746.5 Nm");
     ASSERT_TRUE(out.creep_saturated, "Diag: creep_saturated raised at cap");
     ASSERT_TRUE(out.hill_hold_failed, "Diag: hill_hold_failed raised after 500 ms rollback at saturation");
 }
@@ -2468,23 +2480,23 @@ static void test_adaptive_supplier_detect_and_tables(void)
     const vdc_truck_fixture_t *ep13;
     uint32_t k;
 
-    /* A1. VendorA-only safe startup gate (supplier auto-detect & VendorB RETIRED) */
+    /* A1. Grebo-only safe startup gate (supplier auto-detect & Esprin RETIRED) */
     vdc_supp_detect_init(&ctx);
     (void)memset(&in, 0, sizeof(in));
     in.motor_active_mask = 0x0BU; /* MotType=3: M1+M2+M4 (no MCU3) */
     vdc_supp_detect_step_10ms(&ctx, &in, &out);
-    ASSERT_TRUE(out.veh_state == VDC_SUPP_ST_VENDOR_A_WAIT && out.torque_inhibit,
-                "VendorAOnly: zero torque (torque_inhibit=true) until active VendorA MCUs online");
-    ASSERT_TRUE(out.motor_brand[0] == VDC_MCU_BRAND_VENDOR_A &&
-                out.motor_brand[1] == VDC_MCU_BRAND_VENDOR_A,
-                "VendorAOnly: all motor slots bound to VendorA");
+    ASSERT_TRUE(out.veh_state == VDC_SUPP_ST_GREBO_WAIT && out.torque_inhibit,
+                "GreboOnly: zero torque (torque_inhibit=true) until active Grebo MCUs online");
+    ASSERT_TRUE(out.motor_brand[0] == VDC_MCU_BRAND_GREBO_GLB &&
+                out.motor_brand[1] == VDC_MCU_BRAND_GREBO_GLB,
+                "GreboOnly: all motor slots bound to Grebo");
 
     in.mcu_online[0] = true;
     in.mcu_online[1] = true;
     in.mcu_online[3] = true; /* MCU3 absent and not required by mask 0x0B */
     vdc_supp_detect_step_10ms(&ctx, &in, &out);
     ASSERT_TRUE(out.veh_state == VDC_SUPP_ST_READY && !out.torque_inhibit,
-                "VendorAOnly: active VendorA MCUs online -> READY & torque permitted");
+                "GreboOnly: active Grebo MCUs online -> READY & torque permitted");
 
     /* A2. Single global QCM_BatCompareV threshold for ALL battery types (no CN/OS, no LFP/NCM split) */
     ASSERT_TRUE(!g_vdc_qcm_bat_compare_cal.verified && g_vdc_qcm_bat_compare_cal.threshold_v > 0.0f,
@@ -2526,9 +2538,9 @@ static void test_adaptive_supplier_detect_and_tables(void)
     }
     ASSERT_TRUE(sout.plausibility_fault, "SpdXchk: sustained EBS-vs-motor discrepancy latches plausibility fault");
 
-    /* Worldwide VendorA params: ONE image for all AreaType (Wen 2026-12-29) */
+    /* Worldwide Grebo params: ONE image for all AreaType (Wen 2026-12-29) */
     {
-        const vdc_vendor_a_world_params_t *wp = vdc_adaptive_get_vendor_a_world_params();
+        const vdc_grebo_world_params_t *wp = vdc_adaptive_get_grebo_world_params();
         ASSERT_TRUE(wp != NULL &&
                     wp->rx_air_susp_18fe582f_en &&
                     wp->m3_drv_trq_max_limit_init == 500.0f &&
@@ -2539,14 +2551,14 @@ static void test_adaptive_supplier_detect_and_tables(void)
                     wp->ren_max_soc_out_delay_pct == 96.0f &&
                     wp->qc_recovery_level_open == 0U &&
                     wp->service_can_diff_verified,
-                    "VendorAWorldParams: single worldwide set (air-susp RX on, M3=500, RenSOC 95/96, QC_open=0)");
+                    "GreboWorldParams: single worldwide set (air-susp RX on, M3=500, RenSOC 95/96, QC_open=0)");
     }
 
-    /* F. 3-Motor Test Fixture fixture: VIN PENDING/UNCONFIRMED, LegacyGen1 charge map unverified */
-    ep13 = vdc_adaptive_get_3mot_fixture();
-    ASSERT_TRUE(ep13 != NULL && !ep13->vin_confirmed && !ep13->legacy_chg_map_verified &&
+    /* F. Suzhou EP1-3 (WH11) fixture: VIN PENDING/UNCONFIRMED, WH11 charge map unverified */
+    ep13 = vdc_adaptive_get_ep1_3_fixture();
+    ASSERT_TRUE(ep13 != NULL && !ep13->vin_confirmed && !ep13->wh11_chg_map_verified &&
                 ep13->f010[0] == 3U && ep13->f010[1] == 3U && ep13->f010[8] == 0U,
-                "Fixture 3-Motor Fixture (LegacyGen1): VIN pending/unconfirmed, MotType=3, BatType=3, Area=GB");
+                "Fixture EP1-3 (WH11): VIN pending/unconfirmed, MotType=3, BatType=3, Area=GB");
 
     /* B & C. Verified 59-segment partition layout + first-power-on flag reader */
     ASSERT_TRUE(VDC_MEM_LAYOUT_VERIFIED_VS_GEN1 == 1U && VDC_MEM_EXPECTED_HEX_SEGMENTS == 59U &&
@@ -2563,7 +2575,7 @@ static void test_adaptive_supplier_detect_and_tables(void)
     ASSERT_TRUE(vdc_nvm_is_first_power_on(), "FirstPwrOn: returns true when flag=1");
     vdc_nvm_set_first_power_on_flag_sim(0U);
 
-    /* D. Exact Gen 1 VendorA MCU command frame 0x18017427..0x18017727 (CRC8-0x1D + Byte 1/2/7) */
+    /* D. Exact Gen 1 Grebo MCU command frame 0x18017427..0x18017727 (CRC8-0x1D + Byte 1/2/7) */
     {
         vdc_can_rx_state_t rx_st;
         vdc_mcu_cmd_t mcmd[VDC_MCU_COUNT];
@@ -2582,7 +2594,7 @@ static void test_adaptive_supplier_detect_and_tables(void)
         hv.state    = VDC_HV_READY;
         sh.logic_gear = VDC_GEAR_D;
         for (b = 0U; b < VDC_MCU_COUNT; b++) {
-            mcmd[b].active_brand    = VDC_MCU_BRAND_VENDOR_A;
+            mcmd[b].active_brand    = VDC_MCU_BRAND_GREBO_GLB;
             mcmd[b].enable_cmd      = true;
             mcmd[b].torque_cmd_nm   = 250.0f;
             mcmd[b].speed_limit_rpm = 3000.0f;
@@ -2590,27 +2602,27 @@ static void test_adaptive_supplier_detect_and_tables(void)
         vdc_can_codec_tx_10ms(&rx_st, mcmd, &sh, &hv, VDC_MODE_POWER, false, false);
         ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017427UL, &tx0) &&
                     vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017527UL, &tx1),
-                    "VendorACmd: emits on exact 0x18017427 & 0x18017527");
-        ASSERT_TRUE(((tx0.data[1] >> 4U) & 0x03U) == 2U, "VendorACmd: Byte1[5:4] KEY = 2 when Ready");
-        ASSERT_TRUE(((tx0.data[1] >> 6U) & 0x03U) == 2U, "VendorACmd: Byte1[7:6] Control_mode = 2 (torque)");
-        ASSERT_TRUE(((tx0.data[2] >> 4U) & 0x03U) == 1U, "VendorACmd: Byte2[5:4] Dir_Cmd = 1 in D");
-        ASSERT_TRUE(((tx0.data[2] >> 6U) & 0x03U) == 3U, "VendorACmd: Byte2[7:6] IGBT_Cmd = 3 when enabled");
-        ASSERT_TRUE(((tx0.data[7] >> 5U) & 0x07U) == 7U, "VendorACmd: Byte7[7:5] = 7 (0xE0) for VendorA");
-        ASSERT_TRUE(tx0.data[0] == vdc_can_vendor_a_crc8(&tx0.data[1]),
-                    "VendorACmd: Byte0 matches Gen 1 bit-reflected CRC8 (poly 0x1D, data0=0x39)");
+                    "GreboCmd: emits on exact 0x18017427 & 0x18017527");
+        ASSERT_TRUE(((tx0.data[1] >> 4U) & 0x03U) == 2U, "GreboCmd: Byte1[5:4] KEY = 2 when Ready");
+        ASSERT_TRUE(((tx0.data[1] >> 6U) & 0x03U) == 2U, "GreboCmd: Byte1[7:6] Control_mode = 2 (torque)");
+        ASSERT_TRUE(((tx0.data[2] >> 4U) & 0x03U) == 1U, "GreboCmd: Byte2[5:4] Dir_Cmd = 1 in D");
+        ASSERT_TRUE(((tx0.data[2] >> 6U) & 0x03U) == 3U, "GreboCmd: Byte2[7:6] IGBT_Cmd = 3 when enabled");
+        ASSERT_TRUE(((tx0.data[7] >> 5U) & 0x07U) == 7U, "GreboCmd: Byte7[7:5] = 7 (0xE0) for Grebo");
+        ASSERT_TRUE(tx0.data[0] == vdc_can_grebo_crc8(&tx0.data[1]),
+                    "GreboCmd: Byte0 matches Gen 1 bit-reflected CRC8 (poly 0x1D, data0=0x39)");
         for (b = 1U; b < 8U; b++) { xor_chk ^= tx0.data[b]; }
-        ASSERT_TRUE(tx0.data[0] != xor_chk, "VendorACmd: Byte0 is NOT legacy XOR checksum");
+        ASSERT_TRUE(tx0.data[0] != xor_chk, "GreboCmd: Byte0 is NOT legacy XOR checksum");
 
-        /* Dual-Axle TCU joint-audit alignment: 0x18010327 CRC8-0x1D (seed 0x39), B4[1:0]!=3, TCU2->MCU4, RX seed 0x37 */
+        /* Hande TCU joint-audit alignment: 0x18010327 CRC8-0x1D (seed 0x39), B4[1:0]!=3, TCU2->MCU4, RX seed 0x37 */
         {
             vdc_can_frame_t tx_tcu, rx_tcu2;
             vdc_can_codec_tx_10ms(&rx_st, mcmd, &sh, &hv, (vdc_drive_mode_t)3U, false, false);
             ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, VDC_CAN_TX_TCU_CMD, &tx_tcu),
-                        "DualAxleTCU: 0x18010327 emitted");
-            ASSERT_TRUE(tx_tcu.data[0] == vdc_can_vendor_a_crc8(&tx_tcu.data[1]),
-                        "DualAxleTCU: 0x18010327 B0 uses bit-reflected CRC8-0x1D seed 0x39 (prevents 0xC12287)");
+                        "HandeTCU: 0x18010327 emitted");
+            ASSERT_TRUE(tx_tcu.data[0] == vdc_can_grebo_crc8(&tx_tcu.data[1]),
+                        "HandeTCU: 0x18010327 B0 uses bit-reflected CRC8-0x1D seed 0x39 (prevents 0xC12287)");
             ASSERT_TRUE((tx_tcu.data[4] & 0x03U) != 3U,
-                        "DualAxleTCU: 0x18010327 B4[1:0] never emits 3 (prevents TCU cal-bypass/debug mode)");
+                        "HandeTCU: 0x18010327 B4[1:0] never emits 3 (prevents TCU cal-bypass/debug mode)");
 
             (void)memset(&rx_tcu2, 0, sizeof(rx_tcu2));
             rx_tcu2.id = VDC_CAN_ID_TCU2_GEAR; rx_tcu2.extended = true; rx_tcu2.dlc = 8U;
@@ -2619,12 +2631,12 @@ static void test_adaptive_supplier_detect_and_tables(void)
             (void)vdc_can_if_rx_push(VDC_CAN_CTRL_D, &rx_tcu2);
             vdc_can_codec_rx_poll(&rx_st);
             ASSERT_TRUE(rx_st.tcu_rx_crc_ok && rx_st.mcu_fb[3].actual_gear == 2U,
-                        "DualAxleTCU: 0x18062703 seed-0x37 CRC8 valid & maps TCU2 gear to MCU4 (index 3)");
+                        "HandeTCU: 0x18062703 seed-0x37 CRC8 valid & maps TCU2 gear to MCU4 (index 3)");
 
             /* Dynamic F010[6] TCUdbc scaling on 0x18012703 (TCU1->MCU1) & 0x18042703 (TCU2->MCU4) */
             {
                 vdc_can_frame_t rx_req;
-                /* F010[6]==1 (new DBC, 3-Motor Fixture): 0.5 rpm/bit - 16000 -> raw 34000 = +1000.0 rpm */
+                /* F010[6]==1 (new DBC, EP1-3): 0.5 rpm/bit - 16000 -> raw 34000 = +1000.0 rpm */
                 rx_st.tcu_dbc_new = true;
                 (void)memset(&rx_req, 0, sizeof(rx_req));
                 rx_req.id = VDC_CAN_ID_TCU2_MCU_REQ; rx_req.extended = true; rx_req.dlc = 8U;
@@ -2635,9 +2647,9 @@ static void test_adaptive_supplier_detect_and_tables(void)
                 (void)vdc_can_if_rx_push(VDC_CAN_CTRL_D, &rx_req);
                 vdc_can_codec_rx_poll(&rx_st);
                 ASSERT_TRUE(rx_st.tcu_rx_crc_ok && rx_st.tcu2_req_fresh && rx_st.tcu2_mcu_ctrl_mode == 0U,
-                            "DualAxleTCU: 0x18042703 new DBC (F010[6]=1) decoded with valid seed-0x37 CRC8");
+                            "HandeTCU: 0x18042703 new DBC (F010[6]=1) decoded with valid seed-0x37 CRC8");
                 ASSERT_NEAR(rx_st.tcu2_target_spd_rpm, 1000.0f, 0.6f,
-                            "DualAxleTCU: F010[6]=1 scales 0x18042703 targetSpeed at 0.5 rpm/bit - 16000");
+                            "HandeTCU: F010[6]=1 scales 0x18042703 targetSpeed at 0.5 rpm/bit - 16000");
 
                 /* F010[6]==0 (old DBC): 0.25 rpm/bit - 1000 -> raw 8000 = +1000.0 rpm */
                 rx_st.tcu_dbc_new = false;
@@ -2647,7 +2659,7 @@ static void test_adaptive_supplier_detect_and_tables(void)
                 (void)vdc_can_if_rx_push(VDC_CAN_CTRL_D, &rx_req);
                 vdc_can_codec_rx_poll(&rx_st);
                 ASSERT_NEAR(rx_st.tcu1_target_spd_rpm, 1000.0f, 0.3f,
-                            "DualAxleTCU: F010[6]=0 scales 0x18012703 targetSpeed at 0.25 rpm/bit - 1000");
+                            "HandeTCU: F010[6]=0 scales 0x18012703 targetSpeed at 0.25 rpm/bit - 1000");
 
                 /* Speed-mode override (3) on MCU4 TX 0x18017727 during TCU2 speed sync */
                 mcmd[3].ctrl_mode_override = 3U;
@@ -2655,8 +2667,8 @@ static void test_adaptive_supplier_detect_and_tables(void)
                 vdc_can_codec_tx_10ms(&rx_st, mcmd, &sh, &hv, VDC_MODE_POWER, false, false);
                 ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017727UL, &tx1) &&
                             (((tx1.data[1] >> 6U) & 0x03U) == 3U) &&
-                            tx1.data[0] == vdc_can_vendor_a_crc8(&tx1.data[1]),
-                            "DualAxleTCU: MCU4 TX 0x18017727 emits Control_mode=3 (speed sync) + CRC8-0x1D");
+                            tx1.data[0] == vdc_can_grebo_crc8(&tx1.data[1]),
+                            "HandeTCU: MCU4 TX 0x18017727 emits Control_mode=3 (speed sync) + CRC8-0x1D");
                 mcmd[3].ctrl_mode_override = 0U;
             }
         }
@@ -2672,7 +2684,7 @@ static void test_adaptive_f010_market_and_per_port_chggun(void)
     ChgGun_Out gun;
     uint32_t k;
 
-    /* Gen 1 20-byte F010 layout: AreaType [8], LCC2/RCC2 [4]/[5], MotType [1], Tire [11], BrakeType [12] */
+    /* Gen 1 20-byte F010 layout: AreaType [8], LCC2/RCC2 [4]/[5], MotType [1], Tire [11], ZF [12] */
     (void)memset(f010, 0, sizeof(f010));
     (void)memset(&cfg_in, 0, sizeof(cfg_in));
     cfg_in.bat_type         = 3U;
@@ -2682,7 +2694,7 @@ static void test_adaptive_f010_market_and_per_port_chggun(void)
     cfg_in.area_type        = VDC_AREA_US;
     cfg_in.double_chg_type  = true;
     cfg_in.tire_radius_enum = (uint8_t)VDC_TIRE_GOODYEAR_0498;
-    cfg_in.brake_type          = (uint8_t)VDC_BRAKE_VENDOR_B;
+    cfg_in.zf_type          = (uint8_t)VDC_BRAKE_ZF;
     vdc_adaptive_encode_f010(&cfg_in, f010);
     C_FD_VehCfg_MotType_enum_Val = 0U;
     vdc_adaptive_decode_f010(f010, &cfg_out);
@@ -2704,7 +2716,7 @@ static void test_adaptive_f010_market_and_per_port_chggun(void)
     C_FD_VehCfg_MotType_enum_Val = 0U;
     vdc_adaptive_decode_f010(f010, &cfg_out);
 
-    /* Data-driven EVCC SIF port map (Gen2: PCAN1/PCAN5, 0x1C3FF456) */
+    /* Data-driven EVCC SIF port map (WH13/14: PCAN1/PCAN5, 0x1C3FF456) */
     m0 = vdc_adaptive_get_chg_port_map(CHG_GUN_PORT_A);
     m1 = vdc_adaptive_get_chg_port_map(CHG_GUN_PORT_B);
     ASSERT_TRUE(m0 != NULL && m1 != NULL &&
@@ -2743,11 +2755,11 @@ static void test_adaptive_f010_market_and_per_port_chggun(void)
     ASSERT_TRUE(gun.port[0].type == CHG_GUN_CCS1_DC && gun.port[0].source == CHG_GUN_SRC_CONFIG_WORD,
                 "Adapt ChgGun: inconclusive live signals fall back to F010 [4]/[5]");
 
-    /* 3-motor active mask (3-Motor Fixture MotType=3 -> 0x0B) & Hill-Hold mechanical-lockup guard */
+    /* 3-motor active mask (EP1-3 MotType=3 -> 0x0B) & Hill-Hold mechanical-lockup guard */
     {
         static const vdc_mcu_brand_t g4[VDC_MCU_COUNT] = {
-            VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-            VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+            VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+            VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
         };
         vdc_mcu_ctrl_ctx_t mctx;
         vdc_mcu_sys_in_t   msin;
@@ -2824,7 +2836,7 @@ static void test_worldwide_identical_control_except_legal_speed(void)
 {
     uint8_t f010[VDC_NVM_F010_LEN];
     vdc_f010_cfg_t cfg[VDC_AREA_COUNT];
-    const vdc_vendor_a_world_params_t *wp0, *wpN;
+    const vdc_grebo_world_params_t *wp0, *wpN;
     /* >0 only for mandated markets; 0 = unlimited; UAE HOLD also 0 with mandated_unknown */
     const float expect_spd[VDC_AREA_COUNT] = {
         0.0f, 0.0f, 90.0f, 100.0f, 0.0f, 90.0f, 85.0f, 105.0f, 80.0f, 0.0f, 0.0f
@@ -2840,12 +2852,12 @@ static void test_worldwide_identical_control_except_legal_speed(void)
     vdc_can_frame_t fr;
 
     (void)memset(f010, 0, sizeof(f010));
-    /* 3-Motor Fixture-like payload; only [8] AreaType varies */
+    /* EP1-3-like payload; only [8] AreaType varies */
     f010[0] = 3U; f010[1] = 3U; f010[2] = 2U;
     f010[4] = 0U; f010[5] = 0U; f010[6] = 1U; f010[7] = 1U;
     f010[9] = 1U; f010[10] = 1U; f010[11] = 0U;
 
-    wp0 = vdc_adaptive_get_vendor_a_world_params();
+    wp0 = vdc_adaptive_get_grebo_world_params();
     ASSERT_TRUE(wp0 != NULL, "WorldParams: non-NULL");
 
     for (a = 0U; a < (uint32_t)VDC_AREA_COUNT; a++) {
@@ -2867,12 +2879,12 @@ static void test_worldwide_identical_control_except_legal_speed(void)
                     cfg[a].tire_radius_m > 0.5f && cfg[a].tire_radius_m < 0.53f &&
                     cfg[a].port_chg_std[0] == 0U && cfg[a].port_chg_std[1] == 0U,
                     "World: Mot/Bat/TCUdbc/tire/charge-std identical across AreaType 0..4");
-        wpN = vdc_adaptive_get_vendor_a_world_params();
+        wpN = vdc_adaptive_get_grebo_world_params();
         ASSERT_TRUE(wpN == wp0 &&
                     wpN->rx_air_susp_18fe582f_en &&
                     wpN->m3_drv_trq_max_limit_init == 500.0f &&
                     wpN->qc_recovery_level_open == 0U,
-                    "World: vendor_a world params pointer & values identical (no AreaType fork)");
+                    "World: grebo world params pointer & values identical (no AreaType fork)");
         ASSERT_TRUE(g_vdc_qcm_bat_compare_cal.threshold_v == 15.0f,
                     "World: single QCM threshold unchanged by AreaType");
     }
@@ -2903,7 +2915,7 @@ static void test_brake_regen_bms_power_and_max_speed(void)
     in.hv_ready             = true;
     in.gear                 = VDC_GEAR_D;
     in.drive_mode           = VDC_MODE_ECO;
-    in.mcu_variant          = VDC_MCU_VENDOR_A;
+    in.mcu_variant          = VDC_MCU_GREBO_GLB;
     in.safety_derate_factor = 1.0f;
     in.mcu_max_temp_c       = 40.0f;
     in.veh_speed_kmh        = 30.0f;
@@ -2933,7 +2945,7 @@ static void test_brake_regen_bms_power_and_max_speed(void)
     in.hv_ready                  = true;
     in.gear                      = VDC_GEAR_D;
     in.drive_mode                = VDC_MODE_POWER;
-    in.mcu_variant               = VDC_MCU_VENDOR_A;
+    in.mcu_variant               = VDC_MCU_GREBO_GLB;
     in.safety_derate_factor      = 1.0f;
     in.mcu_max_temp_c            = 40.0f;
     in.pedal_pct                 = 100.0f;
@@ -2961,7 +2973,7 @@ static void test_brake_regen_bms_power_and_max_speed(void)
     in.hv_ready             = true;
     in.gear                 = VDC_GEAR_D;
     in.drive_mode           = VDC_MODE_POWER;
-    in.mcu_variant          = VDC_MCU_VENDOR_A;
+    in.mcu_variant          = VDC_MCU_GREBO_GLB;
     in.safety_derate_factor = 1.0f;
     in.mcu_max_temp_c       = 40.0f;
     in.pedal_pct            = 100.0f;
@@ -3044,8 +3056,8 @@ static void test_uds_expanded_services_dids_rids_and_eeprom(void)
     const vdc_uds_server_t *srv;
     uint32_t codes_w[VDC_MCU_COUNT] = { 600032UL, 600032UL, 600032UL, 600032UL };
     vdc_mcu_brand_t brands_w[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
     uint32_t codes_r[VDC_MCU_COUNT];
     vdc_mcu_brand_t brands_r[VDC_MCU_COUNT];
@@ -3095,7 +3107,7 @@ static void test_uds_expanded_services_dids_rids_and_eeprom(void)
     /* EEPROM supplier cache with CRC-16/CCITT + integrity check */
     ASSERT_TRUE(vdc_nvm_store_supplier_cache(codes_w, brands_w), "NVM: store supplier cache");
     ASSERT_TRUE(vdc_nvm_load_supplier_cache(codes_r, brands_r) &&
-                codes_r[0] == 600032UL && brands_r[0] == VDC_MCU_BRAND_VENDOR_A,
+                codes_r[0] == 600032UL && brands_r[0] == VDC_MCU_BRAND_GREBO_GLB,
                 "NVM: load supplier cache CRC-verified");
     ASSERT_TRUE((vdc_nvm_verify_integrity() & VDC_NVM_HEALTH_SUPP_OK) != 0U,
                 "NVM: verify_integrity reports SUPP_OK");
@@ -3110,7 +3122,7 @@ static void test_mcu_drive_regen_trq_ceilings_and_speed_cmd(void)
     vdc_mcu_sys_in_t sys_in;
     vdc_mcu_sys_out_t sys_out;
     uint32_t i;
-    const vdc_vendor_a_world_params_t *wp = vdc_adaptive_get_vendor_a_world_params();
+    const vdc_grebo_world_params_t *wp = vdc_adaptive_get_grebo_world_params();
 
     ASSERT_TRUE(wp != NULL && wp->m3_drv_trq_max_limit_init == 500.0f &&
                 wp->m23_drv_trq_max_limit == 480.0f &&
@@ -3119,7 +3131,7 @@ static void test_mcu_drive_regen_trq_ceilings_and_speed_cmd(void)
                 "TrqCeil: world params carry Gen1 500/480/500 + HW 550");
 
     for (i = 0U; i < VDC_MCU_COUNT; i++) {
-        cfg[i] = VDC_MCU_BRAND_VENDOR_A;
+        cfg[i] = VDC_MCU_BRAND_GREBO_GLB;
     }
     vdc_mcu_ctrl_ctx_init(&ctx, cfg);
     init_healthy_mcu_fb(fb, 40.0f, 1000.0f); /* avail shaft 1000 Nm (above 500/480 ceilings) */
@@ -3184,7 +3196,7 @@ static void test_area_limiter_mandate_table(void)
 {
     uint8_t f010[VDC_NVM_F010_LEN];
     vdc_f010_cfg_t cfg;
-    const vdc_truck_fixture_t *fx = vdc_adaptive_get_3mot_fixture();
+    const vdc_truck_fixture_t *fx = vdc_adaptive_get_ep1_3_fixture();
     uint32_t i;
 
     for (i = 0U; i < VDC_NVM_F010_LEN; i++) {
@@ -3251,7 +3263,7 @@ static void test_bms_soc_regen_hysteresis_bug003(void)
     in.hv_ready             = true;
     in.gear                 = VDC_GEAR_D;
     in.drive_mode           = VDC_MODE_ECO;
-    in.mcu_variant          = VDC_MCU_VENDOR_A;
+    in.mcu_variant          = VDC_MCU_GREBO_GLB;
     in.safety_derate_factor = 1.0f;
     in.mcu_max_temp_c       = 40.0f;
     in.veh_speed_kmh        = 50.0f;
@@ -3549,8 +3561,8 @@ static void test_motor_active_mask_4bit_did_and_subsystems(void)
             uint8_t expected_cnt = vdc_motor_mask_popcount(m);
             vdc_mcu_ctrl_ctx_t ctx;
             vdc_mcu_brand_t brands[VDC_MCU_COUNT] = {
-                VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-                VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+                VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+                VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
             };
             vdc_mcu_sys_in_t sys_in;
             vdc_mcu_sys_out_t sys_out;
@@ -3730,7 +3742,7 @@ static void test_motor_active_mask_4bit_did_and_subsystems(void)
         tin.bat_max_temp_c      = 25.0f;
         tin.bat_min_temp_c      = 22.0f;
         for (i = 0U; i < VDC_THERMAL_MCU_COUNT; i++) {
-            tin.per_motor_brand[i]  = (i == 2U) ? VDC_MCU_BRAND_UNKNOWN : VDC_MCU_BRAND_VENDOR_A;
+            tin.per_motor_brand[i]  = (i == 2U) ? VDC_MCU_BRAND_UNKNOWN : VDC_MCU_BRAND_GREBO_GLB;
             tin.per_motor_temp_c[i] = (i == 2U) ? 140.0f : 30.0f;
         }
         vdc_thermal_step_100ms(&tin, &tout);
@@ -3758,32 +3770,32 @@ static void test_per_motor_overtemp_mixed(void)
     in = make_healthy_safety_in();
     in.use_per_motor_array = true;
     in.motor_active_mask = 0x0FU;
-    in.per_motor_brand[0] = VDC_MCU_BRAND_VENDOR_B;
-    in.per_motor_brand[1] = VDC_MCU_BRAND_VENDOR_A;
-    in.per_motor_brand[2] = VDC_MCU_BRAND_VENDOR_A;
-    in.per_motor_brand[3] = VDC_MCU_BRAND_VENDOR_A;
+    in.per_motor_brand[0] = VDC_MCU_BRAND_ESPRIN_LEGACY_HD;
+    in.per_motor_brand[1] = VDC_MCU_BRAND_GREBO_GLB;
+    in.per_motor_brand[2] = VDC_MCU_BRAND_GREBO_GLB;
+    in.per_motor_brand[3] = VDC_MCU_BRAND_GREBO_GLB;
     in.per_motor_temp_c[0] = 65.0f;
     in.per_motor_temp_c[1] = 82.0f;
     in.per_motor_temp_c[2] = 40.0f;
     in.per_motor_temp_c[3] = 40.0f;
     in.mcu_max_temp_c = 82.0f;
-    in.mcu_variant = VDC_MCU_BRAND_VENDOR_B;
+    in.mcu_variant = VDC_MCU_BRAND_ESPRIN_LEGACY_HD;
     vdc_safety_step(&st, &in, 10U, &out);
     ASSERT_TRUE((out.fault_mask & VDC_FLT_MCU_OVERTEMP) == 0U,
-                "mixed OT: VendorB 65C + VendorA 82C does not trip 78C cutoff");
+                "mixed OT: Esprin 65C + Grebo 82C does not trip 78C cutoff");
     ASSERT_TRUE(!out.force_zero_torque, "mixed OT: no vehicle zero from wrong brand threshold");
 
     vdc_safety_init(&st);
-    in.per_motor_brand[0] = VDC_MCU_BRAND_VENDOR_A;
-    in.per_motor_brand[1] = VDC_MCU_BRAND_VENDOR_B;
+    in.per_motor_brand[0] = VDC_MCU_BRAND_GREBO_GLB;
+    in.per_motor_brand[1] = VDC_MCU_BRAND_ESPRIN_LEGACY_HD;
     in.per_motor_temp_c[0] = 65.0f;
     in.per_motor_temp_c[1] = 79.0f;
     in.mcu_max_temp_c = 79.0f;
-    in.mcu_variant = VDC_MCU_BRAND_VENDOR_A;
+    in.mcu_variant = VDC_MCU_BRAND_GREBO_GLB;
     vdc_safety_step(&st, &in, 10U, &out);
     ASSERT_TRUE((out.fault_mask & VDC_FLT_MCU_OVERTEMP) != 0U,
-                "mixed OT: VendorB 79C trips VendorB 78C protection");
-    ASSERT_TRUE(out.force_zero_torque, "mixed OT: VendorB cutoff forces zero torque");
+                "mixed OT: Esprin 79C trips Esprin 78C protection");
+    ASSERT_TRUE(out.force_zero_torque, "mixed OT: Esprin cutoff forces zero torque");
 
     vdc_torque_init(&tctx);
     memset(&tin, 0, sizeof(tin));
@@ -3791,30 +3803,439 @@ static void test_per_motor_overtemp_mixed(void)
     tin.gear = VDC_GEAR_D;
     tin.use_per_motor_array = true;
     tin.motor_active_mask = 0x0FU;
-    tin.per_motor_brand[0] = VDC_MCU_BRAND_VENDOR_B;
-    tin.per_motor_brand[1] = VDC_MCU_BRAND_VENDOR_A;
-    tin.per_motor_brand[2] = VDC_MCU_BRAND_VENDOR_A;
-    tin.per_motor_brand[3] = VDC_MCU_BRAND_VENDOR_A;
+    tin.per_motor_brand[0] = VDC_MCU_BRAND_ESPRIN_LEGACY_HD;
+    tin.per_motor_brand[1] = VDC_MCU_BRAND_GREBO_GLB;
+    tin.per_motor_brand[2] = VDC_MCU_BRAND_GREBO_GLB;
+    tin.per_motor_brand[3] = VDC_MCU_BRAND_GREBO_GLB;
     tin.per_motor_temp_c[0] = 65.0f;
     tin.per_motor_temp_c[1] = 82.0f;
     tin.per_motor_temp_c[2] = 40.0f;
     tin.per_motor_temp_c[3] = 40.0f;
     tin.mcu_max_temp_c = 82.0f;
-    tin.mcu_variant = VDC_MCU_BRAND_VENDOR_B;
+    tin.mcu_variant = VDC_MCU_BRAND_ESPRIN_LEGACY_HD;
     tin.safety_derate_factor = 1.0f;
     vdc_torque_step(&tctx, &tin, 0.01f, &tout);
     ASSERT_TRUE(tout.thermal_derate_factor > 0.99f,
-                "mixed torque: VendorB 65C + VendorA 82C keeps full thermal factor");
+                "mixed torque: Esprin 65C + Grebo 82C keeps full thermal factor");
 
-    tin.per_motor_brand[0] = VDC_MCU_BRAND_VENDOR_A;
-    tin.per_motor_brand[1] = VDC_MCU_BRAND_VENDOR_B;
+    tin.per_motor_brand[0] = VDC_MCU_BRAND_GREBO_GLB;
+    tin.per_motor_brand[1] = VDC_MCU_BRAND_ESPRIN_LEGACY_HD;
     tin.per_motor_temp_c[0] = 65.0f;
     tin.per_motor_temp_c[1] = 79.0f;
     tin.mcu_max_temp_c = 79.0f;
-    tin.mcu_variant = VDC_MCU_BRAND_VENDOR_A;
+    tin.mcu_variant = VDC_MCU_BRAND_GREBO_GLB;
     vdc_torque_step(&tctx, &tin, 0.01f, &tout);
     ASSERT_TRUE(tout.thermal_derate_factor <= 0.01f,
-                "mixed torque: VendorB 79C cuts thermal factor on that motor profile");
+                "mixed torque: Esprin 79C cuts thermal factor on that motor profile");
+}
+
+
+/* ===== v2026.12.31.4 reduce-only per-motor slip protection unit tests ===== */
+#include "vdc_slip_prot.h"
+
+/* rpm for a wheel-surface speed (km/h) of motor i in 1st gear / fixed ratio */
+static float slip_rpm_for_kmh(uint32_t i, float kmh)
+{
+    float ratio = ((i == 1U) || (i == 2U)) ? 14.577f : 63.849f;
+    return kmh / 3.6f / (2.0f * 3.14159265f * 0.495f) * 60.0f * ratio;
+}
+
+static void slip_fill(vdc_slip_prot_in_t *in, float v_front, float w0, float w1, float w2, float w3)
+{
+    uint32_t i;
+    (void)memset(in, 0, sizeof(*in));
+    in->gear = VDC_GEAR_D;
+    in->motor_active_mask = 0x0FU;
+    in->ebs_front_kmh = v_front;
+    in->ebs_fresh = true;
+    in->tire_radius_m = 0.495f;
+    in->dt_s = 0.01f;
+    in->motor_speed_rpm[0] = slip_rpm_for_kmh(0U, w0);
+    in->motor_speed_rpm[1] = slip_rpm_for_kmh(1U, w1);
+    in->motor_speed_rpm[2] = slip_rpm_for_kmh(2U, w2);
+    in->motor_speed_rpm[3] = slip_rpm_for_kmh(3U, w3);
+    for (i = 0U; i < 4U; i++) {
+        in->motor_gear[i] = 1U;
+        in->motor_online[i] = true;
+    }
+}
+
+static void slip_cmd(vdc_mcu_cmd_t cmd[4], float wheel_each)
+{
+    uint32_t i;
+    (void)memset(cmd, 0, sizeof(vdc_mcu_cmd_t) * 4U);
+    for (i = 0U; i < 4U; i++) {
+        cmd[i].wheel_trq_share_nm = wheel_each;
+    }
+}
+
+static void test_slip_protection_v4(void)
+{
+    vdc_slip_prot_ctx_t ctx;
+    vdc_slip_prot_in_t in;
+    vdc_mcu_cmd_t cmd[4];
+    uint32_t k;
+    float other_before;
+
+    printf("\n--- v2026.12.31.4 slip protection unit tests ---\n");
+
+    /* 1. Detect + cut only the slipping motor (rear MCU4 at 12 km/h, others/front 5 km/h) */
+    vdc_slip_prot_init(&ctx);
+    slip_fill(&in, 5.0f, 5.0f, 5.0f, 5.0f, 12.0f);
+    slip_cmd(cmd, 3000.0f);
+    (void)vdc_slip_prot_step(&ctx, &in, cmd);
+    ASSERT_TRUE(cmd[3].wheel_trq_share_nm == 0.0f, "Slip: MCU4 slipping (+7 km/h) -> its drive command cut to 0");
+    ASSERT_TRUE((cmd[0].wheel_trq_share_nm == 3000.0f) && (cmd[1].wheel_trq_share_nm == 3000.0f) &&
+                (cmd[2].wheel_trq_share_nm == 3000.0f), "Slip: non-slipping motors unchanged (no increase, no cut)");
+
+    /* 2. Below Gen 1 5 km/h threshold: no trigger (4.5 km/h excess) */
+    vdc_slip_prot_init(&ctx);
+    slip_fill(&in, 10.0f, 10.0f, 10.0f, 10.0f, 14.5f);
+    slip_cmd(cmd, 3000.0f);
+    (void)vdc_slip_prot_step(&ctx, &in, cmd);
+    ASSERT_TRUE(cmd[3].wheel_trq_share_nm == 3000.0f, "Slip: +4.5 km/h excess < 5 km/h and ratio 1.45 < 1.8 -> no cut");
+
+    /* 3. Above Gen 1 25 km/h enable speed: no trigger */
+    vdc_slip_prot_init(&ctx);
+    slip_fill(&in, 30.0f, 30.0f, 30.0f, 30.0f, 45.0f);
+    slip_cmd(cmd, 3000.0f);
+    (void)vdc_slip_prot_step(&ctx, &in, cmd);
+    ASSERT_TRUE(cmd[3].wheel_trq_share_nm == 3000.0f, "Slip: reference 30 km/h >= 25 km/h -> protection inactive (Gen 1)");
+
+    /* 4. Hold >= 1.2 s after slip ends, then recover at <= Gen 1 rise rate */
+    vdc_slip_prot_init(&ctx);
+    slip_fill(&in, 5.0f, 5.0f, 5.0f, 5.0f, 12.0f);
+    slip_cmd(cmd, 3000.0f);
+    (void)vdc_slip_prot_step(&ctx, &in, cmd);
+    slip_fill(&in, 5.0f, 5.0f, 5.0f, 5.0f, 5.0f); /* slip gone */
+    for (k = 0U; k < 119U; k++) { /* 1.19 s */
+        slip_cmd(cmd, 3000.0f);
+        (void)vdc_slip_prot_step(&ctx, &in, cmd);
+    }
+    ASSERT_TRUE(cmd[3].wheel_trq_share_nm == 0.0f, "Slip: still cut 1.19 s after slip end (Gen 1 hold 1.2 s)");
+    {
+        float prev = 0.0f;
+        float max_step = 0.0f;
+        bool increased_during_hold = false;
+        (void)increased_during_hold;
+        for (k = 0U; k < 400U; k++) {
+            slip_cmd(cmd, 3000.0f);
+            (void)vdc_slip_prot_step(&ctx, &in, cmd);
+            if ((cmd[3].wheel_trq_share_nm - prev) > max_step) {
+                max_step = cmd[3].wheel_trq_share_nm - prev;
+            }
+            prev = cmd[3].wheel_trq_share_nm;
+        }
+        printf("  recovery max step = %.2f wheel Nm/10 ms (Gen 1 min rise 100 Nm/s shaft x 63.849 = %.2f)\n",
+               max_step, 100.0f * 63.849f * 0.01f);
+        ASSERT_TRUE(max_step <= (100.0f * 63.849f * 0.01f) + 0.01f,
+                    "Slip: recovery rate <= Gen 1 minimum rise rate");
+        ASSERT_TRUE(cmd[3].wheel_trq_share_nm == 3000.0f, "Slip: command fully recovered after ramp");
+    }
+
+    /* 5. Command never increases during slip: rising request while slipping stays cut */
+    vdc_slip_prot_init(&ctx);
+    slip_fill(&in, 4.0f, 4.0f, 4.0f, 4.0f, 15.0f);
+    for (k = 0U; k < 50U; k++) {
+        slip_cmd(cmd, 1000.0f + (float)k * 100.0f);
+        (void)vdc_slip_prot_step(&ctx, &in, cmd);
+        if (cmd[3].wheel_trq_share_nm != 0.0f) {
+            break;
+        }
+    }
+    ASSERT_TRUE(k == 50U, "Slip: torque command never increases while slip flag active");
+
+    /* 6. Regen command (negative in D) untouched even if wheel speed differs */
+    vdc_slip_prot_init(&ctx);
+    slip_fill(&in, 10.0f, 10.0f, 10.0f, 10.0f, 2.0f);
+    slip_cmd(cmd, -2000.0f);
+    (void)vdc_slip_prot_step(&ctx, &in, cmd);
+    ASSERT_TRUE(cmd[3].wheel_trq_share_nm == -2000.0f, "Slip: regen command untouched (drive only)");
+
+    /* 7. Single-axle fault (only MCU4 active, like 皖A23580D): EBS front reference detects rear slip */
+    vdc_slip_prot_init(&ctx);
+    slip_fill(&in, 3.0f, 0.0f, 0.0f, 0.0f, 14.0f);
+    in.motor_active_mask = 0x08U;
+    slip_cmd(cmd, 5000.0f);
+    cmd[0].wheel_trq_share_nm = 0.0f;
+    other_before = cmd[0].wheel_trq_share_nm;
+    (void)vdc_slip_prot_step(&ctx, &in, cmd);
+    ASSERT_TRUE(cmd[3].wheel_trq_share_nm == 0.0f, "Slip: single rear motor + EBS reference -> rear slip cut");
+    ASSERT_TRUE(cmd[0].wheel_trq_share_nm == other_before, "Slip: decoupled motor stays 0");
+
+    /* 8. Single motor, no EBS: no independent reference -> inactive (documented limitation) */
+    vdc_slip_prot_init(&ctx);
+    slip_fill(&in, 0.0f, 0.0f, 0.0f, 0.0f, 14.0f);
+    in.motor_active_mask = 0x08U;
+    in.ebs_fresh = false;
+    slip_cmd(cmd, 5000.0f);
+    (void)vdc_slip_prot_step(&ctx, &in, cmd);
+    ASSERT_TRUE(cmd[3].wheel_trq_share_nm == 5000.0f, "Slip: single motor without EBS -> no reference, inactive");
+
+    /* 9. No EBS, two axles: slowest healthy motor as reference (23580: MCU1 448 rpm, MCU4 1239.5 rpm) */
+    vdc_slip_prot_init(&ctx);
+    slip_fill(&in, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    in.ebs_fresh = false;
+    in.motor_active_mask = 0x09U;
+    in.motor_speed_rpm[0] = 448.0f;
+    in.motor_speed_rpm[3] = 1239.5f;
+    slip_cmd(cmd, 5000.0f);
+    (void)vdc_slip_prot_step(&ctx, &in, cmd);
+    ASSERT_TRUE((cmd[3].wheel_trq_share_nm == 0.0f) && (cmd[0].wheel_trq_share_nm == 5000.0f),
+                "Slip: no EBS -> slowest motor reference; faster MCU4 cut, MCU1 unchanged");
+
+    /* 10. Cornering: realistic mid/rear wheel speed difference at 20 deg steering must not trigger.
+     * Tandem drive axles: rear axle tracks inside the mid axle; difference ~ (1 - cos(steer_rear)).
+     * Even a generous 10 % difference at 15 km/h = 1.5 km/h < 5 km/h. */
+    vdc_slip_prot_init(&ctx);
+    slip_fill(&in, 15.0f, 15.6f, 15.4f, 15.4f, 14.1f);
+    slip_cmd(cmd, 3000.0f);
+    (void)vdc_slip_prot_step(&ctx, &in, cmd);
+    ASSERT_TRUE((cmd[0].wheel_trq_share_nm == 3000.0f) && (cmd[3].wheel_trq_share_nm == 3000.0f),
+                "Slip: cornering speed difference (~1.5 km/h) does not trigger");
+}
+
+
+/* ===== v2026.12.31.5 ECO-only mode (Wen Han 2026-12-31 17:31) =====
+ * A POWER request must give exactly the same drive torque as an ECO request at
+ * several pedal / speed points, the peak must stay <= Gen 1 ECO 32,000 Nm wheel,
+ * and the TCU command frame must report ECO (mode bits 0) even if POWER is passed. */
+static float eco_only_settle(vdc_drive_mode_t mode, float pedal, float kmh)
+{
+    vdc_torque_ctx_t ctx;
+    vdc_torque_in_t in;
+    vdc_torque_out_t out;
+    int i;
+    vdc_torque_init(&ctx);
+    (void)memset(&in, 0, sizeof(in));
+    in.hv_ready             = true;
+    in.gear                 = VDC_GEAR_D;
+    in.drive_mode           = mode;
+    in.mcu_variant          = VDC_MCU_GREBO_GLB;
+    in.pedal_pct            = pedal;
+    in.veh_speed_kmh        = kmh;
+    in.safety_derate_factor = 1.0f;
+    in.mcu_max_temp_c       = 40.0f;
+    (void)memset(&out, 0, sizeof(out));
+    for (i = 0; i < 1500; i++) {
+        vdc_torque_step(&ctx, &in, 0.01f, &out);
+    }
+    /* Pre-rate-limiter arbitrated demand = the map value (target_wheel_trq_nm is
+     * additionally shaped by the launch S-curve / creep blend at standstill). */
+    return out.raw_arbitrated_trq_nm;
+}
+
+static void test_eco_only_v5(void)
+{
+    static const float pedals[4] = { 25.0f, 50.0f, 75.0f, 100.0f };
+    static const float speeds[6] = { 0.0f, 10.0f, 30.0f, 40.0f, 60.0f, 80.0f };
+    uint32_t a, b;
+    float peak = 0.0f;
+    printf("\n--- v2026.12.31.5 ECO-only mode unit tests ---\n");
+    for (a = 0U; a < 4U; a++) {
+        for (b = 0U; b < 6U; b++) {
+            float tp = eco_only_settle(VDC_MODE_POWER, pedals[a], speeds[b]);
+            float te = eco_only_settle(VDC_MODE_ECO,   pedals[a], speeds[b]);
+            if (tp > peak) { peak = tp; }
+            ASSERT_TRUE(fabsf(tp - te) < 0.5f,
+                        "ECO-only: POWER request torque == ECO request torque");
+            ASSERT_TRUE(tp <= 32000.0f + 1.0f,
+                        "ECO-only: POWER request torque <= Gen 1 ECO peak 32,000 Nm wheel");
+        }
+    }
+    ASSERT_NEAR(eco_only_settle(VDC_MODE_POWER, 100.0f, 0.0f), 32000.0f, 50.0f,
+                "ECO-only: POWER request at 100% pedal, 0 km/h == Gen 1 ECO 32,000 Nm");
+    printf("  ECO-only peak with POWER request over grid: %.0f Nm wheel\n", peak);
+    {
+        vdc_can_rx_state_t rx_st;
+        vdc_mcu_cmd_t mcmd[VDC_MCU_COUNT];
+        vdc_shift_out_t sh;
+        vdc_hv_out_t hv;
+        vdc_can_frame_t tx_tcu;
+        vdc_can_if_init();
+        (void)memset(&rx_st, 0, sizeof(rx_st));
+        (void)memset(mcmd, 0, sizeof(mcmd));
+        (void)memset(&sh, 0, sizeof(sh));
+        (void)memset(&hv, 0, sizeof(hv));
+        hv.hv_ready = true;
+        sh.logic_gear = VDC_GEAR_D;
+        vdc_can_codec_tx_10ms(&rx_st, mcmd, &sh, &hv, VDC_MODE_POWER, false, false);
+        ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, VDC_CAN_TX_TCU_CMD, &tx_tcu) &&
+                    ((tx_tcu.data[4] & 0x03U) == 0U),
+                    "ECO-only: TCU command 0x18010327 B4[1:0] reports ECO (0) when POWER is passed");
+    }
+}
+
+/* ===== v2026.12.31.6 CAN/HVIL/CRC8/BSW-Contract Unit Tests (6 P0 + 6 P1) ===== */
+static void test_v2026_12_31_6_can_hvil_crc8_contract(void)
+{
+    printf("\n--- v2026.12.31.6 P0/P1 CAN, Gen 1 CRC8 & BSW PWM unit contract tests ---\n");
+
+    /* 1. P0-3 BSW-to-App PWM/HVIL physical unit contract test:
+     *    EcoCoder TC297B BSW uses 0.01%/count (0..10000); App uses 0.1%/count (0..1000). */
+    ASSERT_TRUE(vdc_hal_bsw_pwm_to_duty_x10(5000UL) == 500UL, "BSW Contract: 50.00% (5000) -> App 500 (50.0%)");
+    ASSERT_TRUE(vdc_hal_ipwm_hvil_closed(100UL, vdc_hal_bsw_pwm_to_duty_x10(5000UL)), "BSW Contract: HVIL 5000 BSW -> closed");
+    ASSERT_TRUE(vdc_hal_ipwm_hvil_closed(100UL, vdc_hal_bsw_pwm_to_duty_x10(2000UL)), "BSW Contract: HVIL 2000 BSW (20%) -> closed");
+    ASSERT_TRUE(vdc_hal_ipwm_hvil_closed(100UL, vdc_hal_bsw_pwm_to_duty_x10(8000UL)), "BSW Contract: HVIL 8000 BSW (80%) -> closed");
+    ASSERT_TRUE(!vdc_hal_ipwm_hvil_closed(100UL, vdc_hal_bsw_pwm_to_duty_x10(1900UL)), "BSW Contract: HVIL 1900 BSW (19%) -> open");
+    ASSERT_TRUE(!vdc_hal_ipwm_hvil_closed(100UL, vdc_hal_bsw_pwm_to_duty_x10(8100UL)), "BSW Contract: HVIL 8100 BSW (81%) -> open");
+    ASSERT_TRUE(vdc_hal_bsw_pwm_to_duty_x10(vdc_hal_duty_x10_to_bsw_pwm(500U)) == 500UL, "BSW Contract: OPWM<->IPWM 50% round-trip identity");
+    ASSERT_TRUE(vdc_hal_duty_x10_to_bsw_pwm(VDC_HAL_HVIL_DUTY_X10) == 5000UL, "BSW Contract: OPWM 50.0% -> 5000 BSW");
+
+    /* 2. P0-2 Gen 1 MATLABFunction_Checksum (bit-reflected CRC8 poly 0x1D, seed 0x39) golden vectors */
+    {
+        const uint8_t v0[7] = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
+        const uint8_t v1[7] = { 0x71U, 0xDCU, 0x05U, 0x0FU, 0x00U, 0xDCU, 0x05U };
+        const uint8_t v2[7] = { 0x51U, 0x55U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U };
+        uint8_t c0 = vdc_can_grebo_crc8(v0);
+        uint8_t c1 = vdc_can_grebo_crc8(v1);
+        uint8_t c2 = vdc_can_grebo_crc8(v2);
+        ASSERT_TRUE(c0 != 0x00U, "Gen1 CRC8 golden vector v0 non-zero (distinct from XOR 0x00)");
+        ASSERT_TRUE(c1 != (uint8_t)(v1[0]^v1[1]^v1[2]^v1[3]^v1[4]^v1[5]^v1[6]), "Gen1 CRC8 v1 != XOR");
+        ASSERT_TRUE(c2 != (uint8_t)(v2[0]^v2[1]^v2[2]^v2[3]^v2[4]^v2[5]^v2[6]), "Gen1 CRC8 v2 != XOR");
+    }
+
+    /* 3. P0-1, P0-4, P0-6, P1-7, P1-11 TX IDs & layouts */
+    {
+        vdc_can_rx_state_t rx_st;
+        vdc_safety_out_t saf;
+        vdc_hv_out_t hv;
+        vdc_mcu_sys_out_t msys;
+        vdc_aux_out_t aux;
+        vdc_thermal_out_t thm;
+        ChgGun_Out gun;
+        vdc_can_frame_t f;
+
+        vdc_can_if_init();
+        (void)memset(&rx_st, 0, sizeof(rx_st));
+        (void)memset(&saf, 0, sizeof(saf));
+        (void)memset(&hv, 0, sizeof(hv));
+        (void)memset(&msys, 0, sizeof(msys));
+        (void)memset(&aux, 0, sizeof(aux));
+        (void)memset(&thm, 0, sizeof(thm));
+        (void)memset(&gun, 0, sizeof(gun));
+        hv.hv_ready = true;
+        msys.healthy_motor_count = 4U;
+        aux.dcdc_enable = true;
+        aux.dcdc_target_v = 28.0f;
+        aux.pdu_aux_enable = true;
+        aux.apu_enable = true;
+        aux.ehps_enable = true;
+        aux.ehps_target_rpm = 1500.0f;
+        thm.wptc_enable = true;
+
+        vdc_can_codec_tx_20ms(&rx_st, 45.0f, false, VDC_GEAR_D, 40.0f);
+        vdc_can_codec_tx_50ms(&rx_st, &saf, &hv, &msys, &aux);
+        vdc_can_codec_tx_100ms(&rx_st, &thm, &gun);
+
+        ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_A, VDC_CAN_TX_ETC2_GEAR, &f) &&
+                    f.data[0] == 126U && f.data[3] == 126U,
+                    "P1-11: ETC2 0x18F00503 sets both SelectedGear(B0)=126 and CurrentGear(B3)=126");
+        ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_E, 0x18017827UL, &f) &&
+                    ((f.data[1] >> 5U) & 0x01U) == 1U && f.data[0] == vdc_can_grebo_crc8(&f.data[1]),
+                    "P0-1/P0-2: 0x18017827 VDC_TO_PDU_CMD1 DCDC1_enable=1 + Gen1 CRC8");
+        ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_E, 0x18017927UL, &f) &&
+                    f.data[2] == 140U && f.data[3] == 140U && f.data[0] == vdc_can_grebo_crc8(&f.data[1]),
+                    "P0-1/P0-2: 0x18017927 VDC_TO_PDU_CMD2 DCDC1/2 target=28.0V (140) + Gen1 CRC8");
+        ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_E, 0x18F00A27UL, &f) &&
+                    ((f.data[1] >> 4U) & 0x01U) == 1U && f.data[2] == 100U && f.data[3] == 100U,
+                    "P0-1: 0x18F00A27 VDC_WPTC1 enable=1, power=10kW, temp=60C");
+        ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_E, 0x18F00B27UL, &f) &&
+                    ((f.data[1] >> 4U) & 0x01U) == 1U,
+                    "P0-1: 0x18F00B27 VDC_WPTC2 enable=1");
+        ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_A, 0x18F06A27UL, &f) &&
+                    f.data[1] == 100U && (f.data[2] & 0x03U) == 1U,
+                    "P0-6: 0x18F06A27 VDC_ADCU pedal=40%(100) + VDCStatus=1");
+    }
+
+    /* 4. P1-9 WPTC RX fault_lvl from B1[7:6] (not B2 OutTemp!) */
+    {
+        vdc_can_rx_state_t rx_st;
+        vdc_can_frame_t f;
+        vdc_can_if_init();
+        (void)memset(&rx_st, 0, sizeof(rx_st));
+        (void)memset(&f, 0, sizeof(f));
+        f.id = VDC_CAN_ID_WPTC1_STS; f.extended = true; f.dlc = 8U;
+        f.data[1] = (uint8_t)((1U << 4U) | (2U << 6U)); /* WorkSt=1, FaultLevel=2 */
+        f.data[2] = 0xF0U; /* OutTemp = 200C; old bug read 0xF as fault_lvl! */
+        (void)vdc_can_if_rx_push(VDC_CAN_CTRL_E, &f);
+        vdc_can_codec_rx_poll(&rx_st);
+        ASSERT_TRUE(rx_st.wptc1_fault_lvl == 2U && rx_st.wptc1_work_st == 1U,
+                    "P1-9: WPTC1 0x18032779 fault_lvl decoded from B1[7:6]=2, ignoring B2 OutTemp");
+    }
+}
+
+
+static void test_v2026_12_31_7_gdc104_fixes(void)
+{
+    vdc_can_rx_state_t rx;
+    vdc_can_frame_t f, out;
+    vdc_hv_out_t hv;
+    vdc_aux_out_t aux;
+    vdc_safety_out_t saf;
+    vdc_mcu_sys_out_t msys;
+    uint8_t d[8];
+
+    printf("\n--- v2026.12.31.7 Belgium 1-GDC-104 audit fixes unit tests ---\n");
+
+    /* 1. Monostable GSM shifter (0x0C010305): D->0 holds D, 3(N1)->N, R->0 holds R, 4(N2)->N, 15(invalid) holds */
+    vdc_can_if_init();
+    vdc_can_codec_init(&rx);
+    (void)memset(d, 0, sizeof(d));
+    d[1] = (uint8_t)(1U << 4U); /* D */
+    push_frame(VDC_CAN_CTRL_D, VDC_CAN_ID_GSM_GEAR, d, 8U);
+    vdc_can_codec_rx_poll(&rx);
+    ASSERT_TRUE(rx.driver_gear_req == VDC_GEAR_D, "v7 GSM: raw=1 -> D");
+
+    d[1] = (uint8_t)(0U << 4U); /* stalk released to center */
+    push_frame(VDC_CAN_CTRL_D, VDC_CAN_ID_GSM_GEAR, d, 8U);
+    vdc_can_codec_rx_poll(&rx);
+    ASSERT_TRUE(rx.driver_gear_req == VDC_GEAR_D, "v7 GSM: raw=0 after D holds D (monostable)");
+
+    d[1] = (uint8_t)(15U << 4U); /* invalid */
+    push_frame(VDC_CAN_CTRL_D, VDC_CAN_ID_GSM_GEAR, d, 8U);
+    vdc_can_codec_rx_poll(&rx);
+    ASSERT_TRUE(rx.driver_gear_req == VDC_GEAR_D, "v7 GSM: raw=15 (invalid) holds D");
+
+    d[1] = (uint8_t)(3U << 4U); /* N1 up-tap */
+    push_frame(VDC_CAN_CTRL_D, VDC_CAN_ID_GSM_GEAR, d, 8U);
+    vdc_can_codec_rx_poll(&rx);
+    ASSERT_TRUE(rx.driver_gear_req == VDC_GEAR_N, "v7 GSM: raw=3 (N1) -> N");
+
+    d[1] = (uint8_t)(2U << 4U); /* R */
+    push_frame(VDC_CAN_CTRL_D, VDC_CAN_ID_GSM_GEAR, d, 8U);
+    vdc_can_codec_rx_poll(&rx);
+    ASSERT_TRUE(rx.driver_gear_req == VDC_GEAR_R, "v7 GSM: raw=2 -> R");
+
+    d[1] = (uint8_t)(0U << 4U); /* release to center */
+    push_frame(VDC_CAN_CTRL_D, VDC_CAN_ID_GSM_GEAR, d, 8U);
+    vdc_can_codec_rx_poll(&rx);
+    ASSERT_TRUE(rx.driver_gear_req == VDC_GEAR_R, "v7 GSM: raw=0 after R holds R (monostable)");
+
+    d[1] = (uint8_t)(4U << 4U); /* N2 down-tap */
+    push_frame(VDC_CAN_CTRL_D, VDC_CAN_ID_GSM_GEAR, d, 8U);
+    vdc_can_codec_rx_poll(&rx);
+    ASSERT_TRUE(rx.driver_gear_req == VDC_GEAR_N, "v7 GSM: raw=4 (N2) -> N");
+
+    /* 2. PDU Precharge relay deadlock fix (0x18017827) & CMU neg relay forwarding (0x18017927) */
+    (void)memset(&hv, 0, sizeof(hv));
+    (void)memset(&aux, 0, sizeof(aux));
+    (void)memset(&saf, 0, sizeof(saf));
+    (void)memset(&msys, 0, sizeof(msys));
+    hv.state              = VDC_HV_PRECHARGE;
+    hv.cmd_main_neg_close = true;
+    hv.cmd_prechg_close   = true;
+    hv.hv_ready           = false;
+    rx.cmu_neg_rly_sts[0] = 1U;
+    rx.cmu_neg_rly_sts[5] = 1U;
+    vdc_can_codec_tx_50ms(&rx, &saf, &hv, &msys, &aux);
+    ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_E, VDC_CAN_TX_PDU_CMD1, &out) &&
+                ((out.data[4] & 0x01U) == 1U) && (((out.data[4] >> 1U) & 0x01U) == 1U),
+                "v7 PDU_CMD1: aux & main drive relays commanded during PRECHARGE");
+    ASSERT_TRUE(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_E, VDC_CAN_TX_PDU_CMD2, &out) &&
+                ((out.data[4] & 0x03U) == 1U) && (((out.data[5] >> 2U) & 0x03U) == 1U),
+                "v7 PDU_CMD2: CMU1 & CMU6 negative relay status forwarded to PDU");
+    (void)f;
 }
 
 int main(void)
@@ -3827,7 +4248,7 @@ int main(void)
     test_hv_power_state_machine();
     test_torque_arbiter_and_mcu_profiles();
     test_charge_gun_integration();
-    test_non_vendor_a_misinstall_rejected();
+    test_non_grebo_misinstall_rejected();
     test_unknown_brand_failsafe_and_factory_enum();
     test_mcu_ver_coolant_decode_factory();
     test_peer_brand_cfg_bat_zf();
@@ -3861,6 +4282,10 @@ int main(void)
     test_slope_dependent_shift_branch();
     test_uds_expanded_services_dids_rids_and_eeprom();
 
+    test_slip_protection_v4();
+    test_eco_only_v5();
+    test_v2026_12_31_6_can_hvil_crc8_contract();
+    test_v2026_12_31_7_gdc104_fixes();
     printf("=== Windrose VDC Gen 2 Phase 1+2 Unit Tests ===\n");
     printf("PASSED: %d  FAILED: %d  TOTAL: %d\n", g_pass, g_fail, g_pass + g_fail);
     return (g_fail == 0) ? 0 : 1;

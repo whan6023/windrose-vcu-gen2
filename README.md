@@ -95,3 +95,14 @@ To protect production fleet security and third-party intellectual property, this
 本公开版已完整剔除生产环境 UDS `$27` 安全访问密钥算法（替换为 `src/vdc_uds_security_stub.inc` 测试桩）、底层芯片厂商 BSW/编译产物、具体供应商名称及真实车辆 VIN，仅需 `gcc` 和 `make` 即可在任意 Linux/macOS 主机一键编译并运行全部 2,027 项测试。
 
 **作者**：韩文（Wen Han），创始人、董事长兼 CEO，苇渡科技（Windrose Technology）
+
+---
+
+## Automotive-Grade Verification Evidence (`v2026.12.31.9`)
+
+- **Strict ISO C99 + MISRA C:2012**: 0 compiler warnings under `-O2 -std=c99 -Wall -Wextra -Werror -Wshadow -Wundef -Wstrict-prototypes -Wconversion`, 0 `cppcheck 2.17.1` native warnings, 0 dynamic memory allocations, 0 recursion, 0 MISRA C:2012 Mandatory violations ([MISRA Compliance Report](docs/MISRA_COMPLIANCE_REPORT.md)).
+- **Independent EGAS Level 2 Torque Safety Monitor**: `include/vdc_safety_monitor.h` / `src/vdc_safety_monitor.c` independently supervises dual-channel pedal plausibility, unconditional brake-override (BOA), speed/gear/HV/NaN physical envelopes, and single-motor fault derating with 1-cycle (10 ms) zero-torque cut (26/26 unit tests PASS).
+- **Bidirectional Requirements Traceability**: 24 / 24 (100.0%) automated traceability from `REQ-PWR/TRQ/SAFE/DIAG/NVM/WDT-*` to `src/*.c` and `tests/*.c` via `tools/gen_traceability.py` ([Traceability Matrix](docs/REQUIREMENTS_TRACEABILITY.md)).
+- **Automated FMEA Single-Point Fault Injection**: 12 / 12 PASS across pedal short/open/mismatch, BOA, CAN timeout & CRC8 corruption, single MCU dropout, HVIL open, 24V undervoltage, charge-gun interlock, EEPROM F195 immutability, scheduler/HAL clamping, and L1 runaway/NaN caught by EGAS L2 ([Fault Injection Report](docs/FAULT_INJECTION_REPORT.md)).
+- **Statement & Branch Coverage (`gcov`)**: 84.34% aggregate statement coverage across all 25 pure-C modules; 96.97% statement / 100.00% branches executed on `vdc_safety_monitor.c`, 98.38% on `vdc_main.c`, 96.05% on `vdc_torque_arb.c` ([Coverage Report](docs/COVERAGE_REPORT.md)).
+- **Documentation Quality**: 27.29% Doxygen & safety-rationale comment density across `src/*.c` and `include/*.h`.

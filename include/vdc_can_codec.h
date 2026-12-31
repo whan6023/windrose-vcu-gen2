@@ -5,7 +5,7 @@
  * @date    2026-12-29
  *
  * Every CAN ID, controller, byte offset, bit mask, scale and offset is extracted
- * directly from factory legacy_simulink_vdc_cn.c and Service_CAN.c.
+ * directly from factory WH11_12_15_VDC_V1_1_03L_GLB_BW.c and Service_CAN.c.
  */
 #ifndef VDC_CAN_CODEC_H
 #define VDC_CAN_CODEC_H
@@ -75,11 +75,11 @@
 #define VDC_CAN_ID_TWV_L_STS          (0x18FF7F81UL) /* TWV_L position + 12b fault bitmap */
 #define VDC_CAN_ID_TWV_R_STS          (0x18FF7F82UL) /* TWV_R position + 12b fault bitmap */
 
-/* CAN_CTRL_C (Gun 1 / Port A) & CAN_CTRL_B (Gun 2 / Port B): GB/T 27930 */
-#define VDC_CAN_ID_GBT_CHM            (0x1826F456UL)
-#define VDC_CAN_ID_GBT_CRM            (0x1808F456UL) /* factory Service_CAN / GB/T */
-#define VDC_CAN_ID_GBT_CTS            (0x1807F456UL)
-#define VDC_CAN_ID_GBT_CML            (0x1801F456UL) /* factory Service_CAN / GB/T */
+/* CAN_CTRL_C (Gun 1 / Port A) & CAN_CTRL_B (Gun 2 / Port B): GB/T 27930-2015 (P0-5 fix) */
+#define VDC_CAN_ID_GBT_CHM            (0x1826F456UL) /* PGN 0x002600: Charger Handshake */
+#define VDC_CAN_ID_GBT_CRM            (0x1801F456UL) /* PGN 0x000100: Charger Recognition */
+#define VDC_CAN_ID_GBT_CTS            (0x1807F456UL) /* PGN 0x000700: Charger Time Sync */
+#define VDC_CAN_ID_GBT_CML            (0x1808F456UL) /* PGN 0x000800: Charger Max Output */
 #define VDC_CAN_ID_GBT_CRO            (0x100AF456UL)
 #define VDC_CAN_ID_GBT_CCS            (0x1812F456UL)
 #define VDC_CAN_ID_GBT_CST            (0x101AF456UL)
@@ -94,22 +94,26 @@
 #define VDC_CAN_TX_ETC2_GEAR          (0x18F00503UL) /* CAN_CTRL_A */
 #define VDC_CAN_TX_VDC_STS            (0x18F06A27UL) /* CAN_CTRL_A */
 #define VDC_CAN_TX_EEC2_PEDAL         (0x0CF00300UL) /* CAN_CTRL_A */
-#define VDC_CAN_TX_WPTC1_CMD          (0x18017827UL) /* CAN_CTRL_E */
-#define VDC_CAN_TX_WPTC2_CMD          (0x18017927UL) /* CAN_CTRL_E */
-#define VDC_CAN_TX_PDU_AUX_CMD        (0x18F00A27UL) /* CAN_CTRL_E */
+/* P0-1 fix (v2026.12.31.6): Aligned 1:1 with Windrose_E700_CAN.dbc & Gen 1 VDC */
+#define VDC_CAN_TX_PDU_CMD1           (0x18017827UL) /* VDC_TO_PDU_CMD1 on CAN_CTRL_E (50 ms) */
+#define VDC_CAN_TX_PDU_CMD2           (0x18017927UL) /* VDC_TO_PDU_CMD2 on CAN_CTRL_E (50 ms) */
+#define VDC_CAN_TX_PDU_AUX_CMD        VDC_CAN_TX_PDU_CMD1 /* Backward-compat alias */
+#define VDC_CAN_TX_WPTC1_CMD          (0x18F00A27UL) /* VDC_WPTC1 on CAN_CTRL_E (100 ms) */
+#define VDC_CAN_TX_WPTC2_CMD          (0x18F00B27UL) /* VDC_WPTC2 on CAN_CTRL_E (100 ms) */
 #define VDC_CAN_TX_GBT_BHM            (0x182756F4UL) /* CAN_CTRL_C (Gun 1) & CAN_CTRL_B (Gun 2) */
 #define VDC_CAN_TX_GBT_BRO            (0x100956F4UL)
 #define VDC_CAN_TX_GBT_BCL            (0x181056F4UL)
 #define VDC_CAN_TX_GBT_BST            (0x101956F4UL)
 #define VDC_CAN_TX_GBT_BSD            (0x181C56F4UL)
 #define VDC_CAN_TX_GBT_BEM            (0x081E56F4UL)
-#define VDC_CAN_TX_GBT_BCS            (0x181356F4UL)
+#define VDC_CAN_TX_GBT_BCS            (0x1C1156F4UL) /* 9-byte BAM, PGN 0x001100 */
+#define VDC_CAN_TX_GBT_BSM            (0x181356F4UL) /* 7-byte single frame, PGN 0x001300 */
 #define VDC_CAN_TX_GBT_TP_CM          (0x1CEC56F4UL)
 #define VDC_CAN_TX_GBT_TP_DT          (0x1CEB56F4UL)
 
 /* Coverage accounting constants (exact, honest counts) */
 #define VDC_CAN_CODEC_RX_IDS_IMPL     (91U)
-#define VDC_CAN_CODEC_TX_IDS_IMPL     (23U)
+#define VDC_CAN_CODEC_TX_IDS_IMPL     (24U)
 
 typedef struct {
     /* Powertrain: GSM + MCU1..4 + TCU1..2 */
@@ -167,6 +171,7 @@ typedef struct {
     bool         asr_active;
     float        asr_limit_trq_nm;
     bool         ebs_rx_fresh;
+    bool         ebc2_rx_fresh;   /* v2026.12.31.4: EBC2 front axle speed specifically received (slip reference) */
 
     float        air_front_kpa_can;
     float        air_rear_kpa_can;
@@ -237,6 +242,7 @@ typedef struct {
     uint8_t      cmu_max_temp_probe[6];
     uint8_t      cmu_min_temp_probe[6];
     bool         cmu_thermorunaway[6];
+    uint8_t      cmu_neg_rly_sts[6];    /* 0x18FF3968..6D B4[0]: CMU*_Bat_Negative_relay_Sts (0=open, 1=closed) */
 
     /* Aux HV / Thermal */
     uint8_t      wptc1_fault_lvl;
@@ -309,9 +315,14 @@ typedef struct {
     uint8_t      chg_cp_state[CHG_GUN_NUM_PORTS];     /* Live CP state from EVCC SIF 0x1C3FF456 bits 4..7 */
     bool         chg_cp_valid[CHG_GUN_NUM_PORTS];
 
-    /* Rolling TX counters */
+    /* Rolling TX counters (0..14 modulo 15 per Windrose_E700_CAN.dbc) & cached TX feedback */
     uint8_t      tx_roll_cnt;
-    uint8_t      mcu_tx_crc8_last[VDC_MCU_COUNT]; /* Last TX VendorA CRC8-0x1D per motor (for 0xF025 debug DID) */
+    uint8_t      tx_pdu_roll_cnt;
+    uint8_t      tx_wptc_roll_cnt;
+    float        last_validated_pedal_pct;
+    vdc_gear_t   last_logic_gear;
+    float        last_req_whl_trq_nm;
+    uint8_t      mcu_tx_crc8_last[VDC_MCU_COUNT]; /* Last TX Grebo CRC8-0x1D per motor (for 0xF025 debug DID) */
     uint32_t     rx_decoded_total;
     uint32_t     tx_encoded_total;
 } vdc_can_rx_state_t;
@@ -325,9 +336,9 @@ void vdc_can_codec_rx_poll(vdc_can_rx_state_t *st);
 /* Clears per-10ms tick freshness flags AFTER 10ms control step consumes them */
 void vdc_can_codec_clear_tick_fresh(vdc_can_rx_state_t *st);
 
-/* Exact Gen 1 VendorA bit-reflected CRC8 (poly 0x1D, init/xorout 0xFF, data0=0x39 over bytes 1..7) */
+/* Exact Gen 1 Grebo bit-reflected CRC8 (poly 0x1D, init/xorout 0xFF, data0=0x39 over bytes 1..7) */
 uint8_t vdc_can_crc8_1d_seed(const uint8_t frame_bytes_1_to_7[7], uint8_t seed);
-uint8_t vdc_can_vendor_a_crc8(const uint8_t frame_bytes_1_to_7[7]);
+uint8_t vdc_can_grebo_crc8(const uint8_t frame_bytes_1_to_7[7]);
 
 /* Encodes & transmits 10ms powertrain/HV CAN frames (MCU1..4, TCU, BMS) */
 void vdc_can_codec_tx_10ms(vdc_can_rx_state_t *st,

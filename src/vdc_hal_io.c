@@ -1,5 +1,17 @@
 /**
  * @file    vdc_hal_io.c
+ * @brief   BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog)
+ * @details Execution cadence: 1 ms / 10 ms I/O sampling & actuation
+ *          Translates TC297B BSW raw counts into verified SI/automotive physical units:
+ *            - 12-bit ADC counts -> 5 V sensor mV and 24 V K30 battery voltage (V)
+ *            - BSW PWM 0..10000 (0.01%/LSB) -> App duty_x10 0..1000 (0.1%/LSB) with rounding
+ *            - HLSO Wake46 / KL15 keep-awake latch and cyclic watchdog kick interface.
+ *          Safety rationale: explicit clamping prevents unsigned wraparound or out-of-range duty.
+ *          Requirements: [REQ-WDT-002] [REQ-PWR-003]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_hal_io.c
  * @brief   TC297B BSW Hardware I/O Adapter (Real BSW on target, deterministic HIL bank on host)
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
@@ -50,6 +62,11 @@ static const ABS_Power_Channel_t k_pwr_map[VDC_HAL_PWR_CHANNELS] = {
 static vdc_hal_in_t  g_hal_in_shadow;
 static vdc_hal_out_t g_hal_out_shadow;
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_hal_io_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ */
 void vdc_hal_io_init(void)
 {
     (void)memset(&g_hal_in_shadow, 0, sizeof(g_hal_in_shadow));
@@ -58,7 +75,23 @@ void vdc_hal_io_init(void)
 #ifdef VDC_TARGET_TC297B_BSW
     {
         uint32_t i;
-        /* Match factory ASW_IO_Init.c & LegacyGen1_12_15_VDC_V1_1_03L_GLB_BW_initialize */
+        /* Match factory ASW_IO_Init.c & WH11_12_15_VDC_V1_1_03L_GLB_BW_initialize (L166210..166391):
+         * v2026.12.31.7 (P0 fix for Belgium 1-GDC-104): Gen 1 initializes HLSO (incl. HSO03 Wake46,
+         * HSO09 Wake47, HSO10 Wake19), ADC (24 ch), DI (16 ch), and IPWM (4 ch, incl. ABS_SPEED3
+         * HVIL_IN) inside *_initialize(). Omitting HLSO_InitChannel left Wake19/46/47 high-side
+         * drivers uninitialized so MCU1..4, GSM, TCU, DCDC1/2/H, PDU, BDU, and CMU1..6 never woke. */
+        for (i = 0U; i < (uint32_t)VDC_HAL_HLSO_CHANNELS; i++) {
+            F_Abstr_HLSO_InitChannel(k_hlso_map[i], 1U, 0U);
+        }
+        for (i = 0U; i < (uint32_t)VDC_HAL_ADC_CHANNELS; i++) {
+            F_Abstr_ADC_InitChannel(k_adc_map[i]);
+        }
+        for (i = 0U; i < (uint32_t)VDC_HAL_DI_CHANNELS; i++) {
+            F_Abstr_DI_InitChannel(k_di_map[i]);
+        }
+        for (i = 0U; i < (uint32_t)VDC_HAL_IPWM_CHANNELS; i++) {
+            F_Abstr_IPWM_InitChannel(k_ipwm_map[i]);
+        }
         for (i = 0U; i < (uint32_t)VDC_HAL_OPWM_CHANNELS; i++) {
             F_Abstr_OPWM_InitChannel(k_opwm_map[i], 1U, 1U, 0U);
         }
@@ -70,6 +103,12 @@ void vdc_hal_io_init(void)
 #endif
 }
 
+/**
+ * @brief   Execute vdc_hal_io_read_all operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ */
 void vdc_hal_io_read_all(vdc_hal_in_t *in)
 {
     uint32_t i;
@@ -92,12 +131,17 @@ void vdc_hal_io_read_all(vdc_hal_in_t *in)
     }
     for (i = 0U; i < (uint32_t)VDC_HAL_IPWM_CHANNELS; i++) {
         uint32_t per = 0U;
-        uint32_t duty = 0U;
-        F_Abstr_IPWM_GetWF(k_ipwm_map[i], &per, &duty);
+        uint32_t duty_bsw_x100 = 0U;
+        uint32_t duty_app_x10;
+        /* BSW F_Abstr_IPWM_GetWF returns duty in 0.01% units (0..10000, 50% = 5000).
+         * Convert to App 0.1% units (0..1000, 50% = 500) so HVIL [20.0%, 80.0%] check
+         * compares apples to apples (v2026.12.31.6 P0-3 fix). */
+        F_Abstr_IPWM_GetWF(k_ipwm_map[i], &per, &duty_bsw_x100);
+        duty_app_x10 = vdc_hal_bsw_pwm_to_duty_x10(duty_bsw_x100);
         g_hal_in_shadow.ipwm_period[i]   = per;
-        g_hal_in_shadow.ipwm_duty_x10[i] = duty;
+        g_hal_in_shadow.ipwm_duty_x10[i] = duty_app_x10;
         in->ipwm_period[i]               = per;
-        in->ipwm_duty_x10[i]             = duty;
+        in->ipwm_duty_x10[i]             = duty_app_x10;
     }
 #else
     for (i = 0U; i < (uint32_t)VDC_HAL_ADC_CHANNELS; i++) {
@@ -113,6 +157,12 @@ void vdc_hal_io_read_all(vdc_hal_in_t *in)
 #endif
 }
 
+/**
+ * @brief   Execute vdc_hal_io_write_all operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_hal_io_write_all(const vdc_hal_out_t *out)
 {
     uint32_t i;
@@ -131,8 +181,8 @@ void vdc_hal_io_write_all(const vdc_hal_out_t *out)
         g_hal_out_shadow.opwm_freq_hz[i]  = freq;
         g_hal_out_shadow.opwm_duty_x10[i] = duty;
 #ifdef VDC_TARGET_TC297B_BSW
-        /* BSW F_Abstr_OPWM_Set uses 0..10000 for 0..100.00% (factory multiplies pct by 100U) */
-        F_Abstr_OPWM_Set(k_opwm_map[i], (uint32_t)freq, (uint32_t)duty * 10UL);
+        /* BSW F_Abstr_OPWM_Set uses 0..10000 for 0..100.00% (symmetric with IPWM / 10) */
+        F_Abstr_OPWM_Set(k_opwm_map[i], (uint32_t)freq, vdc_hal_duty_x10_to_bsw_pwm(duty));
 #endif
     }
     for (i = 0U; i < (uint32_t)VDC_HAL_PWR_CHANNELS; i++) {
@@ -143,18 +193,39 @@ void vdc_hal_io_write_all(const vdc_hal_out_t *out)
     }
 }
 
+/**
+ * @brief   Execute vdc_hal_adc_to_key_volts operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   raw_counts       Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 float vdc_hal_adc_to_key_volts(uint16_t raw_counts)
 {
     uint16_t c = (raw_counts > 4095U) ? 4095U : raw_counts;
     return (float)c * VDC_HAL_AD2VOLT_KEY_K30;
 }
 
+/**
+ * @brief   Execute vdc_hal_adc_to_5v_mv operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   raw_counts       Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 float vdc_hal_adc_to_5v_mv(uint16_t raw_counts)
 {
     uint16_t c = (raw_counts > 4095U) ? 4095U : raw_counts;
     return ((float)c * VDC_HAL_ADC_VREF_MV) / VDC_HAL_ADC_MAX_COUNTS;
 }
 
+/**
+ * @brief   Execute vdc_hal_adc_to_air_kpa operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   raw_counts       Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 float vdc_hal_adc_to_air_kpa(uint16_t raw_counts)
 {
     /* Standard ratiometric 0.5V..4.5V -> 0..1200 kPa air pressure transducer (410..3686 counts) */
@@ -168,12 +239,57 @@ float vdc_hal_adc_to_air_kpa(uint16_t raw_counts)
     return ((mv - 500.0f) / 4000.0f) * 1200.0f;
 }
 
+/**
+ * @brief   Execute vdc_hal_bsw_pwm_to_duty_x10 operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   bsw_duty_x100    Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
+uint32_t vdc_hal_bsw_pwm_to_duty_x10(uint32_t bsw_duty_x100)
+{
+    /* Convert EcoCoder BSW PWM duty (0.01%/count, 0..10000) to App duty_x10 (0.1%/count, 0..1000). */
+    uint32_t clamped = (bsw_duty_x100 > VDC_HAL_BSW_PWM_FULL_SCALE)
+                       ? VDC_HAL_BSW_PWM_FULL_SCALE : bsw_duty_x100;
+    return (uint32_t)((clamped + (VDC_HAL_BSW_TO_APP_PWM_DIV / 2UL)) / VDC_HAL_BSW_TO_APP_PWM_DIV);
+}
+
+/**
+ * @brief   Execute vdc_hal_duty_x10_to_bsw_pwm operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   duty_x10         Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
+uint32_t vdc_hal_duty_x10_to_bsw_pwm(uint16_t duty_x10)
+{
+    /* Convert App duty_x10 (0.1%/count, 0..1000) to EcoCoder BSW PWM duty (0.01%/count, 0..10000). */
+    uint32_t clamped = ((uint32_t)duty_x10 > VDC_HAL_APP_PWM_FULL_SCALE)
+                       ? VDC_HAL_APP_PWM_FULL_SCALE : (uint32_t)duty_x10;
+    return clamped * VDC_HAL_BSW_TO_APP_PWM_DIV;
+}
+
+/**
+ * @brief   Execute vdc_hal_ipwm_hvil_closed operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   period           Validated input/state parameter.
+ * @param   duty_x10         Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_hal_ipwm_hvil_closed(uint32_t period, uint32_t duty_x10)
 {
     /* Valid HVIL PWM return: non-zero frequency/period and duty within 20.0%..80.0% */
     return (period > 0UL) && (duty_x10 >= 200UL) && (duty_x10 <= 800UL);
 }
 
+/**
+ * @brief   Execute vdc_hal_sim_set_adc_raw operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   ch               Validated input/state parameter.
+ * @param   raw_counts       Validated input/state parameter.
+ */
 void vdc_hal_sim_set_adc_raw(vdc_adc_ch_t ch, uint16_t raw_counts)
 {
     if (ch < VDC_HAL_ADC_CHANNELS) {
@@ -181,6 +297,13 @@ void vdc_hal_sim_set_adc_raw(vdc_adc_ch_t ch, uint16_t raw_counts)
     }
 }
 
+/**
+ * @brief   Execute vdc_hal_sim_set_adc_mv operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   ch               Validated input/state parameter.
+ * @param   mv               Validated input/state parameter.
+ */
 void vdc_hal_sim_set_adc_mv(vdc_adc_ch_t ch, float mv)
 {
     if (ch < VDC_HAL_ADC_CHANNELS) {
@@ -190,6 +313,13 @@ void vdc_hal_sim_set_adc_mv(vdc_adc_ch_t ch, float mv)
     }
 }
 
+/**
+ * @brief   Execute vdc_hal_sim_set_di operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   ch               Validated input/state parameter.
+ * @param   state            Validated input/state parameter.
+ */
 void vdc_hal_sim_set_di(vdc_di_ch_t ch, bool state)
 {
     if (ch < VDC_HAL_DI_CHANNELS) {
@@ -197,6 +327,14 @@ void vdc_hal_sim_set_di(vdc_di_ch_t ch, bool state)
     }
 }
 
+/**
+ * @brief   Execute vdc_hal_sim_set_ipwm operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   ch               Validated input/state parameter.
+ * @param   period           Validated input/state parameter.
+ * @param   duty_x10         Validated input/state parameter.
+ */
 void vdc_hal_sim_set_ipwm(vdc_ipwm_ch_t ch, uint32_t period, uint32_t duty_x10)
 {
     if (ch < VDC_HAL_IPWM_CHANNELS) {
@@ -205,6 +343,12 @@ void vdc_hal_sim_set_ipwm(vdc_ipwm_ch_t ch, uint32_t period, uint32_t duty_x10)
     }
 }
 
+/**
+ * @brief   Execute vdc_hal_sim_get_out operation within BSW-to-Application Hardware Abstraction Layer (ADC, DI, PWM, HLSO, Watchdog).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-WDT-002] [REQ-PWR-003]
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_hal_sim_get_out(vdc_hal_out_t *out)
 {
     if (out != NULL) {

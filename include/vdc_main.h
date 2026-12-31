@@ -10,6 +10,7 @@
 #include "vdc_types.h"
 #include "vdc_sched.h"
 #include "vdc_safety_mon.h"
+#include "vdc_safety_monitor.h"
 #include "vdc_power_hv.h"
 #include "vdc_shift_tcu.h"
 #include "vdc_torque_arb.h"
@@ -32,6 +33,8 @@ typedef struct {
     vdc_can_rx_state_t can_rx;
     vdc_safety_state_t safety_st;
     vdc_safety_out_t   safety_out;
+    vdc_l2_mon_ctx_t   l2_mon_ctx;
+    vdc_l2_mon_out_t   l2_mon_out;
     vdc_hv_ctx_t       hv_ctx;
     vdc_hv_out_t       hv_out;
     vdc_shift_ctx_t    shift_ctx;

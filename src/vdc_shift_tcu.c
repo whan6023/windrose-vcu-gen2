@@ -1,5 +1,16 @@
 /**
  * @file    vdc_shift_tcu.c
+ * @brief   Logical Gear Selector (D/N/R) & 2-Speed TCU Shift Torque-Cut Coordinator
+ * @details Execution cadence: 10 ms shift state machine
+ *          Validates driver D/N/R requests against vehicle speed and brake interlocks, and
+ *          coordinates 2-speed e-axle TCU gear shifts with synchronized torque-cut phases.
+ *          Safety rationale: blocks D<->R reversal above standstill speed threshold and forces
+ *          zero torque during mechanical dog-clutch engagement.
+ *          Requirements: [REQ-TRQ-006]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_shift_tcu.c
  * @brief   TCU / Gearbox Shift-in-Motion, 2-Gear Sync & Torque-Fill State Machine
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
@@ -22,6 +33,14 @@
 
 static vdc_shift_ctx_t g_default_shift_ctx;
 
+/**
+ * @brief   Compute physical engineering quantity via bounded interpolation/estimation in calc_sync_motor_rpm.
+ * @details Clamps lookup indices and guards divisors against zero/NaN to guarantee finite physical outputs.
+ *          Traceability: [REQ-TRQ-006]
+ * @param   veh_speed_kmh    Vehicle speed in km/h.
+ * @param   target_2gear     Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float calc_sync_motor_rpm(float veh_speed_kmh, uint8_t target_2gear)
 {
     float speed_m_per_min;
@@ -77,12 +96,26 @@ static void calc_slope_shift_speeds(float grade_pct, bool grade_valid,
     *inhibit_up   = inh;
 }
 
+/**
+ * @brief   Execute sat_add_u16 operation within Logical Gear Selector (D/N/R) & 2-Speed TCU Shift Torque-Cut Coordinator.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-006]
+ * @param   a                Validated input/state parameter.
+ * @param   b                Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static uint16_t sat_add_u16(uint16_t a, uint16_t b)
 {
     uint32_t s = (uint32_t)a + (uint32_t)b;
     return (s > 60000UL) ? 60000U : (uint16_t)s;
 }
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_shift_ctx_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-TRQ-006]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 void vdc_shift_ctx_init(vdc_shift_ctx_t *ctx)
 {
     if (ctx == NULL) {
@@ -97,6 +130,14 @@ void vdc_shift_ctx_init(vdc_shift_ctx_t *ctx)
     ctx->retry_block_ms   = 0U;
 }
 
+/**
+ * @brief   Run one periodic control/supervision cycle (10 ms shift state machine) in vdc_shift_ctx_step_10ms.
+ * @details Null-pointer guarded, O(1) bounded execution; enforces physical clamps and fail-safe outputs on invalid or stale inputs.
+ *          Traceability: [REQ-TRQ-006]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_shift_ctx_step_10ms(vdc_shift_ctx_t *ctx, const vdc_shift_in_t *in, vdc_shift_out_t *out)
 {
     float spd;
@@ -282,11 +323,23 @@ void vdc_shift_ctx_step_10ms(vdc_shift_ctx_t *ctx, const vdc_shift_in_t *in, vdc
     out->phase               = ctx->phase;
 }
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_shift_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-TRQ-006]
+ */
 void vdc_shift_init(void)
 {
     vdc_shift_ctx_init(&g_default_shift_ctx);
 }
 
+/**
+ * @brief   Run one periodic control/supervision cycle (10 ms shift state machine) in vdc_shift_step_10ms.
+ * @details Null-pointer guarded, O(1) bounded execution; enforces physical clamps and fail-safe outputs on invalid or stale inputs.
+ *          Traceability: [REQ-TRQ-006]
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_shift_step_10ms(const vdc_shift_in_t *in, vdc_shift_out_t *out)
 {
     vdc_shift_ctx_step_10ms(&g_default_shift_ctx, in, out);

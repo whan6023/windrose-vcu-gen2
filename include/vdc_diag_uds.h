@@ -8,7 +8,7 @@
  * on CAN_CTRL_A — matches factory F_Service_UDS_Init.
  *
  * Seed-key: exact copy of factory UDS_Security_Algorithm_Lvl1/Lvl2 from Service_UDS.c
- * (NOT invented). Target link may call into target_uds_stack; host runs this application server.
+ * (NOT invented). Target link may call into libECOUDS; host runs this application server.
  */
 #ifndef VDC_DIAG_UDS_H
 #define VDC_DIAG_UDS_H
@@ -47,7 +47,7 @@
 #define VDC_UDS_DID_LIVE_DEBUG    (0xF025U)
 #define VDC_UDS_DID_LIVE_LV       (0xF027U)
 #define VDC_UDS_DID_MCU_BRAND     (0xF028U)
-#define VDC_UDS_DID_PT_CONFIG     (0xF026U) /* 4 B R/W: raw-frame passthrough config [flags, tcu_mode, 0, 0] */ /* 16 B read-only: 3-Motor Fixture live debug (mask/QCM/spd-xchk/CRC8) */
+#define VDC_UDS_DID_PT_CONFIG     (0xF026U) /* 4 B R/W: raw-frame passthrough config [flags, tcu_mode, 0, 0] */ /* 16 B read-only: EP1-3 live debug (mask/QCM/spd-xchk/CRC8) */
 
 /* Extended fault bits for adaptive / system DTCs (bits 16..23) */
 #define VDC_FLT_EXT_SUPP_UNKNOWN  (1UL << 16)
@@ -117,11 +117,13 @@ typedef struct {
     bool                seed_pending_lvl2;
     uint8_t             sa_fault_cnt_lvl1;
     uint8_t             sa_fault_cnt_lvl2;
+    uint32_t            sa_lockout_ms_lvl1; /* 0x27 L1 brute-force cooldown timer (ms) */
+    uint32_t            sa_lockout_ms_lvl2; /* 0x27 L2 brute-force cooldown timer (ms) */
     uint32_t            s3_timeout_ms;
     uint32_t            rx_count;
     uint32_t            tx_count;
     uint32_t            neg_resp_count;
-    bool                bridge_lib_linked; /* true only if target_uds_stack symbols resolved at link */
+    bool                bridge_lib_linked; /* true only if libECOUDS symbols resolved at link */
     bool                dtc_setting_on;    /* 0x85 ControlDTCSetting (unmaskable safety DTCs unaffected) */
     uint8_t             comm_ctrl_mode;    /* 0x28 CommunicationControl */
     uint16_t            last_rid;          /* Last executed 0x31 RoutineControl ID */
@@ -157,7 +159,7 @@ typedef struct {
     bool     bms_regen_lim;
     bool     hvil_closed;
     bool     hv_ready;
-    /* 0xF025 Live Debug fields (3-Motor Fixture field bring-up) */
+    /* 0xF025 Live Debug fields (EP1-3 field bring-up) */
     uint8_t  motor_active_mask;
     uint8_t  eff_mot_type;
     uint8_t  mcu_online_mask;
@@ -219,7 +221,7 @@ void vdc_diag_uds_can_poll_10ms(void);
 void vdc_diag_uds_on_rx_frame(const vdc_can_frame_t *frame);
 const vdc_uds_server_t *vdc_diag_uds_get_server(void);
 
-/* Set only when nm/map proves target_uds_stack symbols are in the ELF */
+/* Set only when nm/map proves libECOUDS symbols are in the ELF */
 void vdc_diag_uds_mark_bridge_linked(bool linked);
 
 /* Persist confirmed DTC snapshot into NVM */

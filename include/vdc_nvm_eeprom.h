@@ -25,7 +25,7 @@
 #define VDC_NVM_EE_F197_SYS      (0x00E1U) /* 10 B */
 
 /* Gen 2 owned blocks (outside factory DID offsets; within 0x800 UDS region unused gap) */
-#define VDC_NVM_EE_BRAND_CFG     (0x0300U) /* 32 B: magic + 4x brand + bat/brake + crc */
+#define VDC_NVM_EE_BRAND_CFG     (0x0300U) /* 32 B: magic + 4x brand + bat/zf + crc */
 #define VDC_NVM_EE_DTC_CONFIRM   (0x0320U) /* 64 B: confirmed DTC bit/occurrence mirror */
 #define VDC_NVM_EE_ADAPT_CFG     (0x0360U) /* 32 B: magic + adaptive market/F010 mirror + CRC16 */
 #define VDC_NVM_EE_SUPP_CACHE    (0x0380U) /* 32 B: magic + last verified MCU supplier codes + CRC16 */

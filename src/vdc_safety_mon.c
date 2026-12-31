@@ -1,17 +1,45 @@
 /**
  * @file    vdc_safety_mon.c
+ * @brief   EGAS Level 1 Functional Safety Monitor (Pedal, BOA, HVIL, Air-Brake, CAN WDT)
+ * @details Execution cadence: 10 ms deterministic supervision
+ *          Primary Level 1 safety supervisor validating dual-channel accelerator pedal ADC voltages
+ *          (AD1/AD2 mV), brake-override (BOA), un-maskable HVIL status, dual-circuit air-brake
+ *          pressure (kPa), per-motor inverter temperatures (degC), and BMS/MCU/EBS/TCU CAN freshness.
+ *          Safety rationale:
+ *            - Outputs worst-case fault severity (L0..L5), conservative torque derate factor [0..1],
+ *              force_zero_torque, and request_emerg_hv_off independently of driver demand.
+ *          Requirements: [REQ-SAFE-001] [REQ-SAFE-002] [REQ-SAFE-005] [REQ-SAFE-006]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_safety_mon.c
  * @brief   Windrose VDC Gen 2 Safety Monitor Implementation
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
  */
 #include "vdc_safety_mon.h"
 
+/**
+ * @brief   Execute sat_add_u16 operation within EGAS Level 1 Functional Safety Monitor (Pedal, BOA, HVIL, Air-Brake, CAN WDT).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-SAFE-001] [REQ-SAFE-002] [REQ-SAFE-005] [REQ-SAFE-006]
+ * @param   a                Validated input/state parameter.
+ * @param   b                Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static uint16_t sat_add_u16(uint16_t a, uint16_t b)
 {
     uint32_t sum = (uint32_t)a + (uint32_t)b;
     return (sum > 65535UL) ? 65535U : (uint16_t)sum;
 }
 
+/**
+ * @brief   Execute raise_fault_level operation within EGAS Level 1 Functional Safety Monitor (Pedal, BOA, HVIL, Air-Brake, CAN WDT).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-SAFE-001] [REQ-SAFE-002] [REQ-SAFE-005] [REQ-SAFE-006]
+ * @param   cur              Validated input/state parameter.
+ * @param   req              Validated input/state parameter.
+ */
 static void raise_fault_level(vdc_fault_level_t *cur, vdc_fault_level_t req)
 {
     if ((uint8_t)req > (uint8_t)(*cur)) {
@@ -19,6 +47,12 @@ static void raise_fault_level(vdc_fault_level_t *cur, vdc_fault_level_t req)
     }
 }
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_safety_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-SAFE-001] [REQ-SAFE-002] [REQ-SAFE-005] [REQ-SAFE-006]
+ * @param   st               Module persistent runtime context (must be non-NULL).
+ */
 void vdc_safety_init(vdc_safety_state_t *st)
 {
     if (st == NULL) {
@@ -35,6 +69,15 @@ void vdc_safety_init(vdc_safety_state_t *st)
     st->derate_applied      = 1.0f;
 }
 
+/**
+ * @brief   Run one periodic control/supervision cycle (10 ms deterministic supervision) in vdc_safety_step.
+ * @details Null-pointer guarded, O(1) bounded execution; enforces physical clamps and fail-safe outputs on invalid or stale inputs.
+ *          Traceability: [REQ-SAFE-001] [REQ-SAFE-002] [REQ-SAFE-005] [REQ-SAFE-006]
+ * @param   st               Module persistent runtime context (must be non-NULL).
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ * @param   dt_ms            Control step period in milliseconds (nominally 10 ms).
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_safety_step(vdc_safety_state_t *st, const vdc_safety_in_t *in,
                      uint16_t dt_ms, vdc_safety_out_t *out)
 {

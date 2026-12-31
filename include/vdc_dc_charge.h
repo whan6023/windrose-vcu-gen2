@@ -4,7 +4,7 @@
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
  *
- * Vehicle-side state machine sourced from factory LegacyGen1 GLB HandShake / QcParCfg
+ * Vehicle-side state machine sourced from factory WH11 GLB HandShake / QcParCfg
  * (IN_BHM / IN_BRM / IN_BCP / BRO / BCL). Payload packing from flSig2DataCnn10U
  * (BHM), flSig2DataOnly11U (BRM 49 B), flSig2DataCnn12U (BRO), flSig2DataCnn17U (BCL).
  * Fuel-cell/hydrogen frames are NOT implemented here.
@@ -21,16 +21,17 @@
 #define VDC_GBT_TX_BCL          (0x181056F4UL)
 #define VDC_GBT_TX_BST          (0x101956F4UL)
 #define VDC_GBT_TX_BEM          (0x081E56F4UL)
-#define VDC_GBT_TX_BCS          (0x181356F4UL)
+#define VDC_GBT_TX_BCS          (0x1C1156F4UL) /* GB/T 27930-2015 PGN 0x001100, 9-byte BAM */
+#define VDC_GBT_TX_BSM          (0x181356F4UL) /* GB/T 27930-2015 PGN 0x001300, 7-byte single frame */
 #define VDC_GBT_TX_BSD          (0x181C56F4UL)
-#define VDC_GBT_TX_TP_CM        (0x1CECF456UL) /* BAM toward charger SA path used by factory RX slot */
-#define VDC_GBT_TX_TP_DT        (0x1CEBF456UL)
+#define VDC_GBT_TX_TP_CM        (0x1CEC56F4UL) /* J1939 BAM TP.CM from BMS (SA=0xF4 -> DA=0x56) */
+#define VDC_GBT_TX_TP_DT        (0x1CEB56F4UL) /* J1939 BAM TP.DT from BMS (SA=0xF4 -> DA=0x56) */
 
-/* Charger -> vehicle (factory Service_CAN.h slots on CTRL_B/C) */
-#define VDC_GBT_RX_CHM          (0x1826F456UL)
-#define VDC_GBT_RX_CRM          (0x1808F456UL) /* fixed: was swapped with CML in Phase 3 */
-#define VDC_GBT_RX_CTS          (0x1807F456UL)
-#define VDC_GBT_RX_CML          (0x1801F456UL) /* fixed */
+/* Charger -> vehicle (GB/T 27930-2015 & GB_T_27930_2015_快充.dbc authoritative IDs) */
+#define VDC_GBT_RX_CHM          (0x1826F456UL) /* PGN 0x002600: Charger Handshake */
+#define VDC_GBT_RX_CRM          (0x1801F456UL) /* PGN 0x000100: Charger Recognition (P0-5 fix) */
+#define VDC_GBT_RX_CTS          (0x1807F456UL) /* PGN 0x000700: Charger Time Sync */
+#define VDC_GBT_RX_CML          (0x1808F456UL) /* PGN 0x000800: Charger Max Output (P0-5 fix) */
 #define VDC_GBT_RX_CRO          (0x100AF456UL)
 #define VDC_GBT_RX_CCS          (0x1812F456UL)
 #define VDC_GBT_RX_CST          (0x101AF456UL)
@@ -39,6 +40,7 @@
 
 #define VDC_GBT_BRM_LEN         (49U)
 #define VDC_GBT_BCP_LEN         (13U)
+#define VDC_GBT_BCS_LEN         (9U)
 
 typedef enum {
     VDC_DC_ST_IDLE = 0U,

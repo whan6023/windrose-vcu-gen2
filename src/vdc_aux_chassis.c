@@ -1,5 +1,15 @@
 /**
  * @file    vdc_aux_chassis.c
+ * @brief   24V Low-Voltage Supervision, EPB, Air-Compressor & Chassis Auxiliary Control
+ * @details Execution cadence: 50 ms auxiliary control loop
+ *          Monitors K30 24V auxiliary battery voltage (warning/critical undervoltage thresholds)
+ *          and arbitrates air-compressor, EHPS steering pump, and DC/DC converter enable requests.
+ *          Safety rationale: preserves brake air pressure and steering assist priority under load.
+ *          Requirements: [REQ-SAFE-005]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_aux_chassis.c
  * @brief   Auxiliary & Chassis Subsystem (DCDC, PDU, APU, EHPS, EPB, ECAS)
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
@@ -19,6 +29,11 @@ static bool g_apu_latched = false;
 static bool g_uv_warn = false;
 static bool g_uv_severe = false;
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_aux_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-SAFE-005]
+ */
 void vdc_aux_init(void)
 {
     g_apu_latched = false;
@@ -26,6 +41,13 @@ void vdc_aux_init(void)
     g_uv_severe = false;
 }
 
+/**
+ * @brief   Run one periodic control/supervision cycle (50 ms auxiliary control loop) in vdc_aux_step_50ms.
+ * @details Null-pointer guarded, O(1) bounded execution; enforces physical clamps and fail-safe outputs on invalid or stale inputs.
+ *          Traceability: [REQ-SAFE-005]
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_aux_step_50ms(const vdc_aux_in_t *in, vdc_aux_out_t *out)
 {
     float min_air;

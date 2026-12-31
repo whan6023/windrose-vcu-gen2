@@ -4,8 +4,8 @@
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
  *
- * Verified against Gen 1 factory HEX (multi-vendor Gen 1 builds) and 2026-11-05
- * flash log. All end addresses are EXCLUSIVE.
+ * Verified against Gen 1 factory HEX (domestic/overseas Grebo & Esprin) and 2026-11-05
+ * flash log (/workspace/gen2-retrofit-hw/REPORT.md). All end addresses are EXCLUSIVE.
  *
  * FORBIDDEN in emitted application HEX (MUST NEVER be emitted):
  *   - Bootloader: 0x80000000 - 0x80040000 (0x80000000..0x8003FFFF)

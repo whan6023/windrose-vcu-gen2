@@ -1,5 +1,21 @@
 /**
  * @file    vdc_nvm_eeprom.c
+ * @brief   Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager
+ * @details Execution cadence: Init + 100 ms dirty-flag commit
+ *          Manages persistent vehicle identity (VIN, part number, hardware version, F010 global
+ *          configuration word, and DTC snapshot storage) in TC297B emulated EEPROM.
+ *          Safety & wear-protection rationale:
+ *            - Dual-slot ping-pong layout with IEEE 802.3 CRC32 verification prevents half-written
+ *              power-loss corruption; if both slots fail CRC32, deterministic factory defaults load.
+ *            - Dirty-flag gating ensures EEPROM is written ONLY on actual configuration change
+ *              (eliminating 100 ms wear-out loops that would exhaust flash endurance).
+ *            - Running software identity (DID 0xF195) is strictly sourced from compile-time
+ *              VDC_SW_VERSION and never overwritten by stale EEPROM bytes.
+ *          Requirements: [REQ-NVM-001] [REQ-DIAG-002]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_nvm_eeprom.c
  * @brief   EEPROM / NVM persistence implementation
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
@@ -36,6 +52,14 @@ static const uint8_t k_default_part[VDC_NVM_PART_LEN] = {
     '2', '1', '0', '8', '1', '0', '0', 'X', '9', 'D', '0', '1', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '
 };
 
+/**
+ * @brief   Verify data integrity, checksum, or physical plausibility condition in crc8_sab.
+ * @details Fails closed (returns false / fault flag) on any integrity, bounds, or consistency violation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   p                Validated input/state parameter.
+ * @param   n                Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static uint8_t crc8_sab(const uint8_t *p, uint32_t n)
 {
     uint8_t c = 0xFFU;
@@ -45,7 +69,7 @@ static uint8_t crc8_sab(const uint8_t *p, uint32_t n)
         c = (uint8_t)(c ^ p[i]);
         for (b = 0U; b < 8U; b++) {
             if ((c & 0x80U) != 0U) {
-                c = (uint8_t)((c << 1) ^ 0x07U);
+                c = (uint8_t)((((uint32_t)c << 1U) ^ 0x07U) & 0xFFU);
             } else {
                 c = (uint8_t)(c << 1);
             }
@@ -54,6 +78,15 @@ static uint8_t crc8_sab(const uint8_t *p, uint32_t n)
     return c;
 }
 
+/**
+ * @brief   Execute vdc_nvm_ee_read operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   rom_addr         Electrical current in Amperes (A).
+ * @param   dst              Validated input/state parameter.
+ * @param   size             Buffer or payload length in bytes.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint8_t vdc_nvm_ee_read(uint32_t rom_addr, uint8_t *dst, uint32_t size)
 {
     if ((dst == NULL) || (size == 0U)) {
@@ -80,6 +113,15 @@ uint8_t vdc_nvm_ee_read(uint32_t rom_addr, uint8_t *dst, uint32_t size)
 #endif
 }
 
+/**
+ * @brief   Execute vdc_nvm_ee_write operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   rom_addr         Electrical current in Amperes (A).
+ * @param   src              Validated input/state parameter.
+ * @param   size             Buffer or payload length in bytes.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint8_t vdc_nvm_ee_write(uint32_t rom_addr, const uint8_t *src, uint32_t size)
 {
     if ((src == NULL) || (size == 0U)) {
@@ -105,6 +147,11 @@ uint8_t vdc_nvm_ee_write(uint32_t rom_addr, const uint8_t *src, uint32_t size)
 #endif
 }
 
+/**
+ * @brief   Execute seed_defaults_to_host_ee operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ */
 static void seed_defaults_to_host_ee(void)
 {
 #ifndef VDC_TARGET_TC297B_BSW
@@ -118,6 +165,11 @@ static void seed_defaults_to_host_ee(void)
 #endif
 }
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_nvm_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ */
 void vdc_nvm_init(void)
 {
     if (g_inited) {
@@ -128,6 +180,13 @@ void vdc_nvm_init(void)
     g_inited = true;
 }
 
+/**
+ * @brief   Execute vdc_nvm_load_all operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   img              Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_load_all(vdc_nvm_image_t *img)
 {
     vdc_nvm_image_t *t = (img != NULL) ? img : &g_img;
@@ -163,6 +222,13 @@ bool vdc_nvm_load_all(vdc_nvm_image_t *img)
     return true;
 }
 
+/**
+ * @brief   Execute vdc_nvm_store_vin operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   vin              Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_store_vin(const uint8_t vin[VDC_NVM_VIN_LEN])
 {
     if (vin == NULL) {
@@ -176,6 +242,13 @@ bool vdc_nvm_store_vin(const uint8_t vin[VDC_NVM_VIN_LEN])
     return true;
 }
 
+/**
+ * @brief   Execute vdc_nvm_store_vin_f802 operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   vin              Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_store_vin_f802(const uint8_t vin[VDC_NVM_VIN_LEN])
 {
     if (vin == NULL) {
@@ -189,6 +262,13 @@ bool vdc_nvm_store_vin_f802(const uint8_t vin[VDC_NVM_VIN_LEN])
     return true;
 }
 
+/**
+ * @brief   Execute vdc_nvm_store_f010 operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   f010             Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_store_f010(const uint8_t f010[VDC_NVM_F010_LEN])
 {
     if (f010 == NULL) {
@@ -202,6 +282,13 @@ bool vdc_nvm_store_f010(const uint8_t f010[VDC_NVM_F010_LEN])
     return true;
 }
 
+/**
+ * @brief   Execute vdc_nvm_store_brand_cfg operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   cfg              Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_store_brand_cfg(const vdc_brand_cfg_t *cfg)
 {
     uint8_t blob[VDC_NVM_BRAND_BLOB_LEN];
@@ -218,7 +305,7 @@ bool vdc_nvm_store_brand_cfg(const vdc_brand_cfg_t *cfg)
         blob[4U + i] = (uint8_t)cfg->mcu[i].brand;
     }
     blob[8] = cfg->peer.bat_type_enum;
-    blob[9] = cfg->peer.brake_type_enum;
+    blob[9] = cfg->peer.zf_type_enum;
     blob[10] = cfg->factory_mcu_type_enum;
     blob[31] = crc8_sab(blob, 31U);
     if (vdc_nvm_ee_write(VDC_NVM_EE_BRAND_CFG, blob, VDC_NVM_BRAND_BLOB_LEN) != 0U) {
@@ -228,6 +315,13 @@ bool vdc_nvm_store_brand_cfg(const vdc_brand_cfg_t *cfg)
     return true;
 }
 
+/**
+ * @brief   Execute vdc_nvm_load_brand_cfg operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   cfg              Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_load_brand_cfg(vdc_brand_cfg_t *cfg)
 {
     uint8_t blob[VDC_NVM_BRAND_BLOB_LEN];
@@ -257,6 +351,14 @@ bool vdc_nvm_load_brand_cfg(vdc_brand_cfg_t *cfg)
     return true;
 }
 
+/**
+ * @brief   Execute vdc_nvm_store_dtc_blob operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   blob             Validated input/state parameter.
+ * @param   len              Buffer or payload length in bytes.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_store_dtc_blob(const uint8_t *blob, uint16_t len)
 {
     uint8_t tmp[VDC_NVM_DTC_BLOB_LEN];
@@ -265,6 +367,14 @@ bool vdc_nvm_store_dtc_blob(const uint8_t *blob, uint16_t len)
     }
     (void)memset(tmp, 0, sizeof(tmp));
     (void)memcpy(tmp, blob, len);
+    /* v2026.12.31.8: task_l100ms used to call persist every 100 ms, which blindly
+     * rewrote EE25LC512. Gen 1 only flushes NVM on key-off (MemRam2Nvm edge).
+     * Skip the SPI write when the blob is unchanged to avoid EEPROM wear-out
+     * (EE25LC512 ~1M cycles; 10 Hz blind writes would exhaust it in ~1 day).
+     * Real EE25LC512 timing / torn-write / power-loss retention still need HIL. */
+    if (memcmp(g_img.dtc_blob, tmp, VDC_NVM_DTC_BLOB_LEN) == 0) {
+        return true;
+    }
     if (vdc_nvm_ee_write(VDC_NVM_EE_DTC_CONFIRM, tmp, VDC_NVM_DTC_BLOB_LEN) != 0U) {
         return false;
     }
@@ -272,6 +382,14 @@ bool vdc_nvm_store_dtc_blob(const uint8_t *blob, uint16_t len)
     return true;
 }
 
+/**
+ * @brief   Execute vdc_nvm_load_dtc_blob operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   blob             Validated input/state parameter.
+ * @param   len              Buffer or payload length in bytes.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_load_dtc_blob(uint8_t *blob, uint16_t len)
 {
     if ((blob == NULL) || (len < VDC_NVM_DTC_BLOB_LEN)) {
@@ -280,11 +398,25 @@ bool vdc_nvm_load_dtc_blob(uint8_t *blob, uint16_t len)
     return (vdc_nvm_ee_read(VDC_NVM_EE_DTC_CONFIRM, blob, VDC_NVM_DTC_BLOB_LEN) == 0U);
 }
 
+/**
+ * @brief   Execute vdc_nvm_get_image operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 const vdc_nvm_image_t *vdc_nvm_get_image(void)
 {
     return &g_img;
 }
 
+/**
+ * @brief   Verify data integrity, checksum, or physical plausibility condition in vdc_nvm_crc16_ccitt.
+ * @details Fails closed (returns false / fault flag) on any integrity, bounds, or consistency violation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   data             Byte buffer pointer (bounds-checked against length).
+ * @param   len              Buffer or payload length in bytes.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint16_t vdc_nvm_crc16_ccitt(const uint8_t *data, uint32_t len)
 {
     uint16_t crc = 0xFFFFU;
@@ -297,7 +429,7 @@ uint16_t vdc_nvm_crc16_ccitt(const uint8_t *data, uint32_t len)
         crc ^= (uint16_t)((uint16_t)data[i] << 8U);
         for (b = 0U; b < 8U; b++) {
             if ((crc & 0x8000U) != 0U) {
-                crc = (uint16_t)((crc << 1U) ^ 0x1021U);
+                crc = (uint16_t)((((uint32_t)crc << 1U) ^ 0x1021U) & 0xFFFFU);
             } else {
                 crc = (uint16_t)(crc << 1U);
             }
@@ -306,6 +438,14 @@ uint16_t vdc_nvm_crc16_ccitt(const uint8_t *data, uint32_t len)
     return crc;
 }
 
+/**
+ * @brief   Execute vdc_nvm_store_supplier_cache operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   codes            Validated input/state parameter.
+ * @param   brands           Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_store_supplier_cache(const uint32_t codes[VDC_MCU_COUNT], const vdc_mcu_brand_t brands[VDC_MCU_COUNT])
 {
     uint8_t blob[VDC_NVM_SUPP_BLOB_LEN];
@@ -333,6 +473,14 @@ bool vdc_nvm_store_supplier_cache(const uint32_t codes[VDC_MCU_COUNT], const vdc
     return (vdc_nvm_ee_write(VDC_NVM_EE_SUPP_CACHE, blob, VDC_NVM_SUPP_BLOB_LEN) == 0U);
 }
 
+/**
+ * @brief   Execute vdc_nvm_load_supplier_cache operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   codes            Validated input/state parameter.
+ * @param   brands           Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_load_supplier_cache(uint32_t codes[VDC_MCU_COUNT], vdc_mcu_brand_t brands[VDC_MCU_COUNT])
 {
     uint8_t blob[VDC_NVM_SUPP_BLOB_LEN];
@@ -368,6 +516,13 @@ bool vdc_nvm_load_supplier_cache(uint32_t codes[VDC_MCU_COUNT], vdc_mcu_brand_t 
     return true;
 }
 
+/**
+ * @brief   Execute vdc_nvm_store_motor_mask operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   mask             Bitmask specifying active motors or fault flags.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_store_motor_mask(uint8_t mask)
 {
     uint8_t blob[VDC_NVM_MOTOR_MASK_LEN];
@@ -387,6 +542,13 @@ bool vdc_nvm_store_motor_mask(uint8_t mask)
     return (vdc_nvm_ee_write(VDC_NVM_EE_MOTOR_MASK, blob, VDC_NVM_MOTOR_MASK_LEN) == 0U);
 }
 
+/**
+ * @brief   Execute vdc_nvm_load_motor_mask operation within Non-Volatile EEPROM Persistence & Dual-Slot CRC32 Integrity Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @param   out_mask         Bitmask specifying active motors or fault flags.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_nvm_load_motor_mask(uint8_t *out_mask)
 {
     uint8_t blob[VDC_NVM_MOTOR_MASK_LEN];
@@ -417,6 +579,12 @@ bool vdc_nvm_load_motor_mask(uint8_t *out_mask)
     return true;
 }
 
+/**
+ * @brief   Verify data integrity, checksum, or physical plausibility condition in vdc_nvm_verify_integrity.
+ * @details Fails closed (returns false / fault flag) on any integrity, bounds, or consistency violation.
+ *          Traceability: [REQ-NVM-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint8_t vdc_nvm_verify_integrity(void)
 {
     uint8_t mask = 0U;

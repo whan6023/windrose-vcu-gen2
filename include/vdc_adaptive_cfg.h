@@ -1,14 +1,14 @@
 /**
  * @file    vdc_adaptive_cfg.h
- * @brief   Gen 2 VDC Adaptive Configuration Framework (VendorA-Only, Gen 1-Compatible F010,
+ * @brief   Gen 2 VDC Adaptive Configuration Framework (Grebo-Only, Gen 1-Compatible F010,
  *          Single Global QCM_BatCompareV, Universal EBS-vs-Motor Speed Cross-Check,
- *          Worldwide Single Image (no CN/OS software split), LegacyGen1 3-Motor Fixture Fixture)
+ *          Worldwide Single Image (no CN/OS software split), WH11 EP1-3 Fixture)
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
  *
  * Key decisions (Wen Han / powertrain HW check 2026-12-29):
- * - Gen 2 is Vendor A ONLY. MCU supplier auto-detect & VendorB active paths retired
- *   (inert stub retained for API compatibility; safe zero-torque startup until VendorA Ready).
+ * - Gen 2 is 格雷博 (Grebo) ONLY. MCU supplier auto-detect & Esprin active paths retired
+ *   (inert stub retained for API compatibility; safe zero-torque startup until Grebo Ready).
  * - DID 0xF010 uses the EXACT Gen 1 20-byte EEPROM layout (READWRITE) so a reflashed Gen 1
  *   truck keeps its existing EOL config untouched:
  *     [0]  BatType       (1..7)
@@ -22,14 +22,14 @@
  *     [8]  AreaType      (0=GB, 1=US, 2=EU 90km/h, 3=AU 100km/h, 4=Chile 85km/h)
  *     [9]  DoublechgType (0=single, 1=dual)
  *     [10] HWType
- *     [11] TireRadius    (0=StdTire 0.520m, 1=Goodyear 0.498m, 2=Michelin 0.495m, 3=Michelin2 0.510m)
- *     [12] BrakeType        (0=BrakeVendorA, 1=BrakeVendorB)
+ *     [11] TireRadius    (0=Giti 0.520m, 1=Goodyear 0.498m, 2=Michelin 0.495m, 3=Michelin2 0.510m)
+ *     [12] ZFType        (0=Kormee brakes, 1=ZF)
  *     [13] unnamed_13    (likely LtSnsr — UNVERIFIED, do not rely on)
  *     [14] unnamed_14    (likely CANThreewv — UNVERIFIED, do not rely on)
  *     [15..19] unused / reserved for genuinely NEW Gen 2-only fields (verified=false)
  * - QCM_BatCompareV: ONE single global threshold for ALL battery types (no CN/OS or LFP/NCM split).
  * - EBS vehicle speed available universally on every truck; cross-checked against motor speed.
- * - Wen Han 2026-12-29: "Unify global vehicle software into one image"
+ * - Wen Han 2026-12-29: 「没有全球统一，现在可以改，现在就应该改」「全球统一很重要，所有的都应该」
  *   → ONE worldwide software image. AreaType F010[8] only selects legal max-speed limits & labels;
  *     it must NEVER fork control logic, CAN acceptance, torque/regen/QCM calibrations, or F195.
  */
@@ -45,7 +45,7 @@
 
 /* ==========================================================================
  * 1. Exact Gen 1 20-Byte F010 EOL Layout (READWRITE EEPROM @ 0x0148)
- *    Verified from legacy_simulink_vdc_cn.c L166046-166080 & vehicle configuration spec
+ *    Verified from WH11_12_15_VDC_V1_1_03L_GLB_BW.c L166046-166080 & 配置字.txt
  * ========================================================================== */
 #define VDC_F010_IDX_BAT_TYPE        (0U)
 #define VDC_F010_IDX_MOT_TYPE        (1U)
@@ -59,17 +59,17 @@
 #define VDC_F010_IDX_DOUBLECHG_TYPE  (9U)
 #define VDC_F010_IDX_HW_TYPE         (10U)
 #define VDC_F010_IDX_TIRE_RADIUS     (11U)
-#define VDC_F010_IDX_BRAKE_TYPE         (12U)
+#define VDC_F010_IDX_ZF_TYPE         (12U)
 #define VDC_F010_IDX_UNNAMED_13      (13U) /* Likely LtSnsr — UNVERIFIED */
 #define VDC_F010_IDX_UNNAMED_14      (14U) /* Likely CANThreewv — UNVERIFIED */
 #define VDC_F010_IDX_GEN2_RESV_START (15U) /* [15..19] reserved for Gen 2-only fields (verified=false) */
 
 /* F010[15]=MCU1, [16]=MCU2, [17]=MCU3, [18]=MCU4.
- * 0x00/0x01 = VendorA, 0x02 = VendorB, other = UNKNOWN for that motor only. */
+ * 0x00/0x01 = Grebo, 0x02 = Esprin, other = UNKNOWN for that motor only. */
 #define VDC_F010_IDX_MCU_BRAND       (15U)
-#define VDC_F010_MCU_BRAND_VENDOR_A     (0x00U)
-#define VDC_F010_MCU_BRAND_VENDOR_A_EXPLICIT (0x01U)
-#define VDC_F010_MCU_BRAND_VENDOR_B    (0x02U)
+#define VDC_F010_MCU_BRAND_GREBO     (0x00U)
+#define VDC_F010_MCU_BRAND_GREBO_EXPLICIT (0x01U)
+#define VDC_F010_MCU_BRAND_ESPRIN    (0x02U)
 #define VDC_F010_MCU_BRAND_UNKNOWN_CODE (0xFFU)
 
 /* [0] BatType enum */
@@ -92,10 +92,10 @@ typedef enum {
 } vdc_f010_mot_type_t;
 
 /* [8] AreaType enum — F010 legal speed / limiter mandate ONLY
- * Source: homologation regional speed-limiter table (homologation 2026-12-29)
+ * Source: /workspace/hom-47-limiter/limiter-table.csv (homologation 2026-12-29)
  * Wen policy: set limiter ONLY where mandated==yes; mandated==no => NO limiter;
  * mandated==unknown (UAE) => HOLD (no limiter invented, not claimed unlimited).
- * Codes 0..4 keep vehicle configuration spec numbering for existing trucks; 5..10 are Gen2 extensions. */
+ * Codes 0..4 keep 配置字.txt numbering for existing trucks; 5..10 are Gen2 extensions. */
 typedef enum {
     VDC_AREA_GB       = 0U, /* China general freight: mandated=no => unlimited (GB 7258-2026 §10.5.3) */
     VDC_AREA_US       = 1U, /* US federal & all states: mandated=no => unlimited */
@@ -107,23 +107,23 @@ typedef enum {
     VDC_AREA_CA_LIMIT = 7U, /* Canada ON/QC/BC: mandated=yes => 105 km/h */
     VDC_AREA_CN_DG    = 8U, /* China dangerous-goods trucks: mandated=yes => 80 km/h */
     VDC_AREA_NZ       = 9U, /* New Zealand: mandated=no => unlimited */
-    VDC_AREA_UAE      = 10U, /* UAE: mandated=unknown (TBD) => HOLD */
+    VDC_AREA_UAE      = 10U, /* UAE: mandated=unknown (查不到) => HOLD */
     VDC_AREA_COUNT    = 11U
 } vdc_f010_area_type_t;
 
 /* [11] TireRadius enum */
 typedef enum {
-    VDC_TIRE_STD_0520      = 0U, /* 0.520 m */
+    VDC_TIRE_GITI_0520      = 0U, /* 0.520 m */
     VDC_TIRE_GOODYEAR_0498  = 1U, /* 0.498 m */
     VDC_TIRE_MICHELIN_0495  = 2U, /* 0.495 m */
     VDC_TIRE_MICHELIN2_0510 = 3U  /* 0.510 m */
 } vdc_f010_tire_radius_t;
 
-/* [12] BrakeType enum */
+/* [12] ZFType enum */
 typedef enum {
-    VDC_BRAKE_VENDOR_A = 0U,
-    VDC_BRAKE_VENDOR_B     = 1U
-} vdc_f010_brake_type_t;
+    VDC_BRAKE_KORMEE = 0U,
+    VDC_BRAKE_ZF     = 1U
+} vdc_f010_zf_type_t;
 
 /* Gen 1 calibration override for MotType: applies ONLY when > 0 (default 0) */
 extern volatile uint8_t C_FD_VehCfg_MotType_enum_Val;
@@ -147,7 +147,7 @@ typedef struct {
     uint8_t              hw_type;         /* [10] */
     uint8_t              tire_radius_enum;/* [11] */
     float                tire_radius_m;   /* Decoded rolling radius (m) */
-    uint8_t              brake_type;         /* [12] 0=BrakeVendorA, 1=BrakeVendorB */
+    uint8_t              zf_type;         /* [12] 0=Kormee, 1=ZF */
     uint8_t              unnamed_13;      /* [13] VERIFIED: VehConfig_LtSnsr_eunm (Gen 1 CN L166061, L66305) */
     uint8_t              unnamed_14;      /* [14] VERIFIED: VehConfig_CANThreewv_eunm (Gen 1 CN L166062, L66315) */
     bool                 unnamed_13_14_verified; /* TRUE: verified directly from Gen 1 C source */
@@ -166,11 +166,11 @@ typedef struct {
     const char          *area_name;
     float                max_speed_limit_kmh; /* >0 only when limiter_enabled */
     bool                 limiter_enabled;     /* Wen 2026-12-29: only where law mandates */
-    bool                 mandated_unknown;    /* HOLD row (UAE TBD) */
+    bool                 mandated_unknown;    /* HOLD row (UAE 查不到) */
 } vdc_area_profile_t;
 
 /* ==========================================================================
- * 2. Worldwide VendorA Control Parameters (ONE image, ONE behavior)
+ * 2. Worldwide Grebo Control Parameters (ONE image, ONE behavior)
  *    Former Gen 1 CN/OS software forks collapsed per Wen 2026-12-29.
  *    Legal AreaType speed limits stay in g_area_table / F010[8] (not here).
  * ========================================================================== */
@@ -185,12 +185,12 @@ typedef struct {
     float       ren_max_soc_out_delay_pct;  /* Worldwide regen SOC out-delay hysteresis (%) */
     uint8_t     qc_recovery_level_open;     /* Worldwide QC recovery open flag */
     bool        service_can_diff_verified;  /* TRUE: Gen1 Service_CAN CN-vs-OS = only +0x18FE582F */
-} vdc_vendor_a_world_params_t;
+} vdc_grebo_world_params_t;
 
 /* ==========================================================================
  * 3. Per-Port Charge-Gun CAN Mapping (EVCC SIF 0x1C3FF456)
- *    - Gen2: Port 1 -> CAN_CTRL_C @ 250k, Port 2 -> CAN_CTRL_B @ 250k (direct, NOT T-GW)
- *    - LegacyGen1 (3-Motor Fixture): BOTH ports on Charge-PCAN1 — marked verified=false for LegacyGen1
+ *    - WH13/14: Port 1 -> CAN_CTRL_C @ 250k, Port 2 -> CAN_CTRL_B @ 250k (direct, NOT T-GW)
+ *    - WH11 (EP1-3): BOTH ports on 充电PCAN1 — marked verified=false for WH11
  * ========================================================================== */
 #define VDC_CAN_ID_EVCC_SIF          (0x1C3FF456UL)
 
@@ -201,19 +201,19 @@ typedef struct {
     vdc_can_ctrl_t   gbt_can_ctrl;
     uint32_t         baud_kbps;
     bool             direct_ctrl_can;
-    bool             verified;       /* true for Gen2; false for LegacyGen1 dual-port on PCAN1 */
+    bool             verified;       /* true for WH13/14; false for WH11 dual-port on PCAN1 */
     const char      *port_label;
 } vdc_chg_port_can_map_t;
 
 /* ==========================================================================
- * 4. VendorA-Only Startup Gate (Supplier Auto-Detect Retired — Inert Stub)
- *    Safe startup: ZERO torque until VendorA MCU reports Ready/valid.
- *    VendorB paths & supplier-identification gating are RETIRED per Wen (2026-12-29).
+ * 4. Grebo-Only Startup Gate (Supplier Auto-Detect Retired — Inert Stub)
+ *    Safe startup: ZERO torque until Grebo MCU reports Ready/valid.
+ *    Esprin paths & supplier-identification gating are RETIRED per Wen (2026-12-29).
  * ========================================================================== */
 typedef enum {
     VDC_SUPP_ST_INIT       = 0U,
-    VDC_SUPP_ST_VENDOR_A_WAIT = 1U, /* Waiting for VendorA MCU online/valid */
-    VDC_SUPP_ST_READY      = 2U  /* VendorA MCU ready — torque permitted */
+    VDC_SUPP_ST_GREBO_WAIT = 1U, /* Waiting for Grebo MCU online/valid */
+    VDC_SUPP_ST_READY      = 2U  /* Grebo MCU ready — torque permitted */
 } vdc_supp_detect_state_t;
 
 typedef struct {
@@ -223,13 +223,13 @@ typedef struct {
 
 typedef struct {
     vdc_supp_detect_state_t veh_state;
-    vdc_mcu_brand_t         motor_brand[VDC_MCU_COUNT]; /* Always VENDOR_A for active motors */
-    bool                    torque_inhibit;             /* Safe startup: true until active VendorA MCUs online */
+    vdc_mcu_brand_t         motor_brand[VDC_MCU_COUNT]; /* Always GREBO for active motors */
+    bool                    torque_inhibit;             /* Safe startup: true until active Grebo MCUs online */
 } vdc_supp_detect_out_t;
 
 typedef struct {
     bool initialized;
-    bool vendor_a_ready;
+    bool grebo_ready;
 } vdc_supp_detect_ctx_t;
 
 /* ==========================================================================
@@ -300,9 +300,9 @@ typedef struct {
 } vdc_spd_xchk_ctx_t;
 
 /* ==========================================================================
- * 7. 3-Motor Test Fixture Documented Test Fixture (VIN PENDING / UNCONFIRMED)
- *    HW check found FIXTURE-3MOT VIN WDR00000000000002 (synthetic test fixture), which
- *    CONFLICTS with preflight VIN WDR00000000000003 — do NOT hardcode either as fact.
+ * 7. Suzhou EP1-3 (WH11) Documented Test Fixture (VIN PENDING / UNCONFIRMED)
+ *    HW check found WH11-EP1-3 VIN LJ1ER4DU4R3301121 (plate 皖A01983D), which
+ *    CONFLICTS with preflight VIN LJ1ER4DU5R3301080 — do NOT hardcode either as fact.
  * ========================================================================== */
 typedef struct {
     const char *truck_label;
@@ -310,7 +310,7 @@ typedef struct {
     const char *vin_status;        /* "PENDING_UNCONFIRMED_CONFLICT_3301121_VS_3301080" */
     bool        vin_confirmed;     /* Always false until Wen confirms */
     uint8_t     f010[VDC_NVM_F010_LEN];
-    bool        legacy_chg_map_verified; /* Always false: LegacyGen1 has both ports on Charge-PCAN1 */
+    bool        wh11_chg_map_verified; /* Always false: WH11 has both ports on 充电PCAN1 */
 } vdc_truck_fixture_t;
 
 /* Per-port charge-gun adaptive input */
@@ -330,7 +330,7 @@ const vdc_area_profile_t *vdc_adaptive_get_area_profile(vdc_f010_area_type_t are
 float vdc_f010_tire_radius_m(uint8_t tire_enum);
 /* Standard 4-bit per-motor enable/disable masks (bit0=MCU1, bit1=MCU2, bit2=MCU3, bit3=MCU4) */
 #define VDC_MOTOR_MASK_4MOT_M1234  (0x0FU) /* MCU1 + MCU2 + MCU3 + MCU4 */
-#define VDC_MOTOR_MASK_3MOT_NO_M3  (0x0BU) /* MCU1 + MCU2 + MCU4 (standard 3-motor) */
+#define VDC_MOTOR_MASK_3MOT_NO_M3  (0x0BU) /* MCU1 + MCU2 + MCU4 (Suzhou truck / standard 3-motor) */
 #define VDC_MOTOR_MASK_2MOT_M14    (0x09U) /* MCU1 + MCU4 (2-speed pair, 4->2 simplification) */
 #define VDC_MOTOR_MASK_3MOT_NO_M1  (0x0EU) /* MCU2 + MCU3 + MCU4 */
 #define VDC_MOTOR_MASK_3MOT_NO_M2  (0x0DU) /* MCU1 + MCU3 + MCU4 */
@@ -343,13 +343,13 @@ void    vdc_adaptive_apply_motor_mask(vdc_f010_cfg_t *cfg, uint8_t override_mask
 void vdc_adaptive_decode_f010(const uint8_t f010[VDC_NVM_F010_LEN], vdc_f010_cfg_t *out);
 void vdc_adaptive_encode_f010(const vdc_f010_cfg_t *cfg, uint8_t f010[VDC_NVM_F010_LEN]);
 
-const vdc_vendor_a_world_params_t *vdc_adaptive_get_vendor_a_world_params(void);
+const vdc_grebo_world_params_t *vdc_adaptive_get_grebo_world_params(void);
 const vdc_chg_port_can_map_t *vdc_adaptive_get_chg_port_map(uint8_t port_idx);
-const vdc_truck_fixture_t *vdc_adaptive_get_3mot_fixture(void);
+const vdc_truck_fixture_t *vdc_adaptive_get_ep1_3_fixture(void);
 
-/* VendorA-only safe startup gate (inert supplier-detect stub) */
+/* Grebo-only safe startup gate (inert supplier-detect stub) */
 void vdc_supp_detect_init(vdc_supp_detect_ctx_t *ctx);
-void vdc_supp_detect_seed_vendor_a(vdc_supp_detect_ctx_t *ctx);
+void vdc_supp_detect_seed_grebo(vdc_supp_detect_ctx_t *ctx);
 void vdc_supp_detect_step_10ms(vdc_supp_detect_ctx_t *ctx,
                                const vdc_supp_detect_in_t *in,
                                vdc_supp_detect_out_t *out);

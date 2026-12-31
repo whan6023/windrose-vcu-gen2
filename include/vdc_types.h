@@ -27,16 +27,16 @@ typedef enum {
 } vdc_drive_mode_t;
 
 typedef enum {
-    VDC_MCU_VENDOR_A        = 0U, /* Vendor A (Standard MCU) */
-    VDC_MCU_VENDOR_B = 1U, /* Vendor B (Legacy MCU) */
-    VDC_MCU_GENERIC          = 2U, /* Extensible generic MCU profile */
-    VDC_MCU_UNKNOWN          = 3U  /* Unconfigured/invalid: fail-safe torque isolation */
+    VDC_MCU_GREBO_GLB        = 0U, /* 格雷博 (Grebo GLB) */
+    VDC_MCU_ESPRIN_LEGACY_HD = 1U, /* 伊斯普林 (Esprin, formerly HD; NOT 汉德) */
+    VDC_MCU_GENERIC          = 2U, /* 可扩展通用 MCU 适配表 */
+    VDC_MCU_UNKNOWN          = 3U  /* 未配置/非法：禁止默认为格雷博，扭矩隔离 */
 } vdc_mcu_variant_t;
 
 /* Explicit per-motor brand aliases */
 typedef vdc_mcu_variant_t vdc_mcu_brand_t;
-#define VDC_MCU_BRAND_VENDOR_A        (VDC_MCU_VENDOR_A)
-#define VDC_MCU_BRAND_VENDOR_B (VDC_MCU_VENDOR_B)
+#define VDC_MCU_BRAND_GREBO_GLB        (VDC_MCU_GREBO_GLB)
+#define VDC_MCU_BRAND_ESPRIN_LEGACY_HD (VDC_MCU_ESPRIN_LEGACY_HD)
 #define VDC_MCU_BRAND_GENERIC          (VDC_MCU_GENERIC)
 #define VDC_MCU_BRAND_UNKNOWN          (VDC_MCU_UNKNOWN)
 

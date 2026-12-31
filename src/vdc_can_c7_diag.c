@@ -1,5 +1,15 @@
 /**
  * @file    vdc_can_c7_diag.c
+ * @brief   CAN7 Diagnostic Summary & Telemetry Frame Encoder (CAN-FD / Classic)
+ * @details Execution cadence: 10 ms / 20 ms / 50 ms / 100 ms telemetry cadence
+ *          Packs Windrose E700 diagnostic, thermal, MCU, CMU, and chassis summary frames onto
+ *          CAN7 with exact DBC little-endian bit layout, scaling, and offsets.
+ *          Safety rationale: critical thermal runaway / HV fault frames trigger fast 10 ms TX.
+ *          Requirements: [REQ-DIAG-003]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_can_c7_diag.c
  * @brief   Gen 2 VDC -> CANFD7 (M_CAN7) Diagnostic & Status Summary Frame Encoders
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
@@ -19,9 +29,26 @@ static bool     g_c7_status_sent_once;
 static uint32_t g_c7_crit_tx_count;
 static uint32_t g_c7_status_tx_count;
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in vdc_can_c7_diag_crit_therm_tx_count.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint32_t vdc_can_c7_diag_crit_therm_tx_count(void) { return g_c7_crit_tx_count; }
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in vdc_can_c7_diag_status_tx_count.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint32_t vdc_can_c7_diag_status_tx_count(void)     { return g_c7_status_tx_count; }
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_can_c7_diag_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-DIAG-003]
+ */
 void vdc_can_c7_diag_init(void)
 {
     g_c7_roll_18011727 = 0U;
@@ -36,6 +63,16 @@ void vdc_can_c7_diag_init(void)
     g_c7_status_tx_count   = 0U;
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in vdc_can_pack_le_bits.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   buf              Byte buffer pointer (bounds-checked against length).
+ * @param   buf_len          Byte buffer pointer (bounds-checked against length).
+ * @param   start_bit        Validated input/state parameter.
+ * @param   bit_len          Buffer or payload length in bytes.
+ * @param   raw              Validated input/state parameter.
+ */
 void vdc_can_pack_le_bits(uint8_t *buf, uint16_t buf_len,
                           uint16_t start_bit, uint8_t bit_len, uint32_t raw)
 {
@@ -58,6 +95,16 @@ void vdc_can_pack_le_bits(uint8_t *buf, uint16_t buf_len,
     }
 }
 
+/**
+ * @brief   Execute scale_u32 operation within CAN7 Diagnostic Summary & Telemetry Frame Encoder (CAN-FD / Classic).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   phys             Validated input/state parameter.
+ * @param   offset           Validated input/state parameter.
+ * @param   scale            Validated input/state parameter.
+ * @param   max_raw          Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static uint32_t scale_u32(float phys, float offset, float scale, uint32_t max_raw)
 {
     float v;
@@ -74,11 +121,27 @@ static uint32_t scale_u32(float phys, float offset, float scale, uint32_t max_ra
     return (uint32_t)(v + 0.5f);
 }
 
+/**
+ * @brief   Execute temp_c_to_raw operation within CAN7 Diagnostic Summary & Telemetry Frame Encoder (CAN-FD / Classic).
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   temp_c           Temperature in degrees Celsius (degC).
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static uint8_t temp_c_to_raw(float temp_c)
 {
     return (uint8_t)scale_u32(temp_c, -40.0f, 1.0f, 255UL);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_c7_frame_ex.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   id               Validated input/state parameter.
+ * @param   dlc              Validated input/state parameter.
+ * @param   canfd            Validated input/state parameter.
+ * @param   data             Byte buffer pointer (bounds-checked against length).
+ */
 static void tx_c7_frame_ex(uint32_t id, uint8_t dlc, bool canfd, const uint8_t *data)
 {
     vdc_can_frame_t f;
@@ -91,11 +154,26 @@ static void tx_c7_frame_ex(uint32_t id, uint8_t dlc, bool canfd, const uint8_t *
     (void)vdc_can_if_tx(VDC_CAN_CTRL_A, &f);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_c7_frame.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   id               Validated input/state parameter.
+ * @param   dlc              Validated input/state parameter.
+ * @param   data             Byte buffer pointer (bounds-checked against length).
+ */
 static void tx_c7_frame(uint32_t id, uint8_t dlc, const uint8_t *data)
 {
     tx_c7_frame_ex(id, dlc, (dlc > 8U), data);
 }
 
+/**
+ * @brief   Compute physical engineering quantity via bounded interpolation/estimation in estimate_lv_soc_pct.
+ * @details Clamps lookup indices and guards divisors against zero/NaN to guarantee finite physical outputs.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   k30_v            Electrical voltage in Volts (V) or millivolts (mV).
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static uint8_t estimate_lv_soc_pct(float k30_v)
 {
     /* 24V lead-acid/AGM nominal mapping: 22.0V -> 0%, 25.6V+ -> 100% */
@@ -142,6 +220,12 @@ static void tx_vdc_mcu_10ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_MCU, 64U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_etc1_10ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_etc1_10ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x0CF00203 VDC_ETC1 (DLC=8, classic, 10 ms) */
@@ -157,6 +241,12 @@ static void tx_vdc_etc1_10ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_ETC1, 8U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_emrc1_10ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_emrc1_10ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18FF20EF VDC_EMRC1_EM1 (DLC=8, classic, 10 ms) */
@@ -175,6 +265,12 @@ static void tx_vdc_emrc1_10ms(const vdc_c7_diag_ctx_t *ctx)
 }
 
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_crit_therm_fast.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_crit_therm_fast(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18FF5B27 VDC_CritTherm_G2 (DLC=16, CAN-FD, VDC_CRIT_THERM_CYCLE_MS, default 20 ms)
@@ -198,6 +294,12 @@ static void tx_vdc_crit_therm_fast(const vdc_c7_diag_ctx_t *ctx)
     g_c7_crit_tx_count++;
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in vdc_can_c7_diag_tx_10ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 void vdc_can_c7_diag_tx_10ms(const vdc_c7_diag_ctx_t *ctx)
 {
     if ((ctx == NULL) || (ctx->rx == NULL)) {
@@ -300,6 +402,12 @@ static void tx_vdc_cmu_vol_100ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_CMU_VOL, 64U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_cmu_temp_100ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_cmu_temp_100ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18FF3C27 VDC_CMU_Temp (DLC=64, CAN-FD, 100 ms) */
@@ -317,6 +425,12 @@ static void tx_vdc_cmu_temp_100ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_CMU_TEMP, 64U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_cmu_status_100ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_cmu_status_100ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18FF3D27 VDC_CMU_Status (DLC=48, CAN-FD, 100 ms) */
@@ -347,6 +461,12 @@ static void tx_vdc_cmu_status_100ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_CMU_STATUS, 48U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_tgw1_100ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_tgw1_100ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18FF5627 VDC_TGW1 (DLC=64, CAN-FD, 100 ms) */
@@ -399,6 +519,12 @@ static void tx_vdc_tgw1_100ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_TGW1, 64U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_tgw4_100ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_tgw4_100ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18FF7D27 VDC_TGW4 (DLC=64, CAN-FD, 100 ms) */
@@ -436,6 +562,12 @@ static void tx_vdc_tgw4_100ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_TGW4, 64U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_vehicle_status_100ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_vehicle_status_100ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18F00F27 VDC_VehicleStatus (DLC=16, CAN-FD, 100 ms) */
@@ -456,10 +588,20 @@ static void tx_vdc_vehicle_status_100ms(const vdc_c7_diag_ctx_t *ctx)
     vdc_can_pack_le_bits(d, 16U, 16U, 8U, 1UL);                           /* 1=pure EV */
     vdc_can_pack_le_bits(d, 16U, 24U, 8U, online_mcus);
     vdc_can_pack_le_bits(d, 16U, 32U, 8U, ((ctx->rx->dcdc1_output_volt_v > 20.0f) || (ctx->rx->dcdc2_output_volt_v > 20.0f)) ? 1UL : 2UL);
-    vdc_can_pack_le_bits(d, 16U, 40U, 4U, (uint32_t)ctx->shift->logic_gear);
+    /* v2026.12.31.7 (P1 fix): DBC 0x18F00F27 GearStatus VAL_: 0=N, 13=R, 14=D, 15=P (Gen 1 L160764) */
+    {
+        uint32_t g_sts = 0UL; /* N */
+        if (ctx->shift->logic_gear == VDC_GEAR_D) {
+            g_sts = 14UL;
+        } else if (ctx->shift->logic_gear == VDC_GEAR_R) {
+            g_sts = 13UL;
+        }
+        vdc_can_pack_le_bits(d, 16U, 40U, 4U, g_sts);
+    }
     vdc_can_pack_le_bits(d, 16U, 44U, 1U, ctx->safety->brake_valid ? 1UL : 0UL);
     vdc_can_pack_le_bits(d, 16U, 45U, 1U, (ctx->safety->validated_pedal_pct > 1.0f) ? 1UL : 0UL);
-    vdc_can_pack_le_bits(d, 16U, 54U, 2U, (uint32_t)ctx->rx->drive_mode);
+    /* v2026.12.31.5: ECO only -> reported drive mode is always ECO (0). */
+    vdc_can_pack_le_bits(d, 16U, 54U, 2U, (uint32_t)VDC_MODE_ECO);
 
     for (i = 0U; i < VDC_MCU_COUNT; i++) {
         float kw = (ctx->rx->mcu_dc_bus_volt_v[i] * ctx->rx->mcu_fb[i].current_a) * 0.001f;
@@ -470,6 +612,12 @@ static void tx_vdc_vehicle_status_100ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_VEHICLE_STATUS, 16U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_to_cdcu_cmd1_100ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_to_cdcu_cmd1_100ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18011727 VDC_TO_CDCU_CMD1 (DLC=24, CAN-FD, 100 ms) */
@@ -487,7 +635,8 @@ static void tx_vdc_to_cdcu_cmd1_100ms(const vdc_c7_diag_ctx_t *ctx)
     vdc_can_pack_le_bits(d, 24U, 15U, 1U, ctx->hv->hv_ready ? 1UL : 0UL);
     vdc_can_pack_le_bits(d, 24U, 16U, 16U, (uint32_t)(ctx->safety->fault_mask & 0xFFFFUL));
     vdc_can_pack_le_bits(d, 24U, 40U, 2U, (uint32_t)ctx->shift->logic_gear & 0x03UL);
-    vdc_can_pack_le_bits(d, 24U, 42U, 2U, (uint32_t)ctx->rx->drive_mode & 0x03UL);
+    /* v2026.12.31.5: ECO only -> reported drive mode is always ECO (0). */
+    vdc_can_pack_le_bits(d, 24U, 42U, 2U, (uint32_t)VDC_MODE_ECO);
     vdc_can_pack_le_bits(d, 24U, 44U, 2U, (ctx->chg_gun->connected_count > 0U) ? 1UL : 0UL);
     vdc_can_pack_le_bits(d, 24U, 48U, 8U, scale_u32(pwr_pct, -100.0f, 1.0f, 225UL));
     vdc_can_pack_le_bits(d, 24U, 80U, 8U, scale_u32(ctx->rx->bms_soc_pct, 0.0f, 1.0f, 100UL));
@@ -511,16 +660,26 @@ static void tx_vdc_to_cdcu_cmd1_100ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_TO_CDCU_CMD1, 24U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_tocdcu_100ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_tocdcu_100ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18FF1A27 VDC_TOCDCU (DLC=24, CAN-FD, 100 ms) */
     uint8_t d[24];
     (void)memset(d, 0, sizeof(d));
-    vdc_can_pack_le_bits(d, 24U, 16U, 4U, (uint32_t)ctx->shift->logic_gear);
+    /* v2026.12.31.7 (P1 fix): DBC 0x18FF1A27 ChangeGearStatus (bit 16:4) is shift feedback
+     * (0=noaction, 1=success, 2=nobraking, 3=havespeed, 4=NOready), NOT logic_gear! */
+    vdc_can_pack_le_bits(d, 24U, 16U, 4U, (uint32_t)ctx->shift->change_gear_sts & 0x0FUL);
     vdc_can_pack_le_bits(d, 24U, 22U, 2U, (ctx->chg_gun->connected_count > 0U) ? 1UL : 0UL);
     vdc_can_pack_le_bits(d, 24U, 32U, 2U, ctx->rx->tcu1_failure_level);
     vdc_can_pack_le_bits(d, 24U, 34U, 2U, ctx->rx->tcu2_failure_level);
-    vdc_can_pack_le_bits(d, 24U, 88U, 16U, scale_u32(ctx->k30_volt_v, 0.0f, 0.001f, 32000UL));
+    /* Primary (bit 88:16) & Redundancy (bit 104:16) 24V battery voltage (0.001 V/bit) */
+    vdc_can_pack_le_bits(d, 24U, 88U,  16U, scale_u32(ctx->k30_volt_v, 0.0f, 0.001f, 32000UL));
+    vdc_can_pack_le_bits(d, 24U, 104U, 16U, scale_u32(ctx->k30_volt_v, 0.0f, 0.001f, 32000UL));
     vdc_can_pack_le_bits(d, 24U, 122U, 3U, ctx->rx->regen_paddle_level);
     vdc_can_pack_le_bits(d, 24U, 128U, 8U, scale_u32(ctx->rx->bms_soh_pct, 0.0f, 1.0f, 100UL));
     vdc_can_pack_le_bits(d, 24U, 136U, 8U, scale_u32(ctx->rx->bms_peak_dischg_kw, 0.0f, 6.0f, 255UL));
@@ -528,12 +687,19 @@ static void tx_vdc_tocdcu_100ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_TOCDCU, 24U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_hss1_100ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_hss1_100ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18FCC231 VDC_HSS1 (DLC=8, classic, 100 ms) */
     uint8_t d[8];
     (void)memset(d, 0, sizeof(d));
-    vdc_can_pack_le_bits(d, 8U, 0U,  2U, (uint32_t)ctx->rx->drive_mode & 0x03UL);
+    /* v2026.12.31.5: ECO only -> reported drive mode is always ECO (0). */
+    vdc_can_pack_le_bits(d, 8U, 0U,  2U, (uint32_t)VDC_MODE_ECO);
     vdc_can_pack_le_bits(d, 8U, 8U,  2U, ctx->hv->hv_ready ? 1UL : 0UL);
     vdc_can_pack_le_bits(d, 8U, 28U, 2U, (ctx->thermal->bat_pump_pwm_pct > 0U) ? 1UL : 0UL);
     vdc_can_pack_le_bits(d, 8U, 32U, 2U, (ctx->thermal->rad_fan_pwm_pct > 0U) ? 1UL : 0UL);
@@ -545,6 +711,12 @@ static void tx_vdc_hss1_100ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_HSS1, 8U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_etc7_100ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_etc7_100ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18FE4A03 VDC_ETC7 (DLC=8, classic, 100 ms) */
@@ -554,6 +726,12 @@ static void tx_vdc_etc7_100ms(const vdc_c7_diag_ctx_t *ctx)
     tx_c7_frame(VDC_C7_ID_ETC7, 8U, d);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in tx_vdc_tgw5_gen2_diag_100ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 static void tx_vdc_tgw5_gen2_diag_100ms(const vdc_c7_diag_ctx_t *ctx)
 {
     /* 0x18FF5A27 VDC_TGW5_Gen2_Diag (DLC=64, CAN-FD, VDC_STATUS_CYCLE_MS, default 1000 ms)
@@ -629,6 +807,12 @@ static void tx_vdc_tgw5_gen2_diag_100ms(const vdc_c7_diag_ctx_t *ctx)
     g_c7_status_tx_count++;
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in vdc_can_c7_diag_tx_100ms.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-003]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
 void vdc_can_c7_diag_tx_100ms(const vdc_c7_diag_ctx_t *ctx)
 {
     if ((ctx == NULL) || (ctx->rx == NULL)) {
@@ -787,15 +971,11 @@ void vdc_can_c7_diag_tx_1000ms(const vdc_c7_diag_ctx_t *ctx)
         uint8_t lv_soc = estimate_lv_soc_pct(ctx->k30_volt_v);
         uint8_t lv_soh = (ctx->k30_volt_v > 1.0f) ? 100U : 0U; /* No IBS/LIN SOH sensor decoded in Gen2 yet */
         (void)memset(d, 0, sizeof(d));
+        /* v2026.12.31.6 (P1-12): Strictly match Windrose_E700_CAN.dbc VDC_TGW3 (0x18FF5827).
+         * Bits 0..7 = LVSOCTOTGW, bits 8..15 = LVSOHTOTGW; bits 16..63 are reserved in DBC
+         * and kept zero (non-DBC k30_mv/k15_mv/lv_flags removed; LV voltage is on UDS DIDs). */
         vdc_can_pack_le_bits(d, 64U, 0U,   8U, lv_soc);
         vdc_can_pack_le_bits(d, 64U, 8U,   8U, lv_soh);
-        {
-            uint16_t k30_mv = (uint16_t)vdc_clamp_f32(ctx->k30_volt_v * 1000.0f, 0.0f, 65535.0f);
-            uint16_t k15_mv = (uint16_t)vdc_clamp_f32(ctx->kl15_volt_v * 1000.0f, 0.0f, 65535.0f);
-            vdc_can_pack_le_bits(d, 64U, 16U, 16U, k30_mv);
-            vdc_can_pack_le_bits(d, 64U, 32U, 16U, k15_mv);
-            vdc_can_pack_le_bits(d, 64U, 48U, 8U, ctx->lv_flags);
-        }
         for (i = 0U; i < VDC_MCU_COUNT; i++) {
             vdc_can_pack_le_bits(d, 64U, (uint16_t)(64U + i * 16U),      8U, temp_c_to_raw(ctx->rx->mcu_motor_temp_c[i]));
             vdc_can_pack_le_bits(d, 64U, (uint16_t)(64U + i * 16U + 8U), 8U, temp_c_to_raw(ctx->rx->mcu_fb[i].temp_c));

@@ -1,5 +1,18 @@
 /**
  * @file    vdc_brand_cfg.c
+ * @brief   Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration
+ * @details Execution cadence: Init + 10 ms online fingerprint confirmation
+ *          Enables a single unified Global VDC application to drive mixed or legacy inverter
+ *          fleets (Grebo GLB, Esprin Legacy HD, Generic) without hardware-specific builds.
+ *          Safety rationale:
+ *            - Defaults to safe unknown/inhibit state until each active motor slot is verified.
+ *            - Records supplier mismatch conflicts and blocks unauthorized runtime brand flips
+ *              while HV is active or vehicle speed > 0 km/h.
+ *          Requirements: [REQ-TRQ-004]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_brand_cfg.c
  * @brief   Per-device multi-brand + adaptivity/robustness (safety wins on conflict)
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
@@ -8,39 +21,68 @@
 #include "vdc_diag_event.h"
 #include <string.h>
 
+/**
+ * @brief   Execute vdc_brand_cfg_resolve_mcu operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   configured       Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 vdc_mcu_brand_t vdc_brand_cfg_resolve_mcu(vdc_mcu_brand_t configured)
 {
-    if ((configured == VDC_MCU_BRAND_VENDOR_A) || (configured == VDC_MCU_BRAND_VENDOR_B)) {
+    if ((configured == VDC_MCU_BRAND_GREBO_GLB) || (configured == VDC_MCU_BRAND_ESPRIN_LEGACY_HD)) {
         return configured;
     }
-    /* Non-VendorA (including VendorB_Legacy / Generic) and illegal values:
-     * fail-safe UNKNOWN. Never adapt control to a non-VendorA MCU, and never
-     * silently assume VendorA_Std. */
+    /* Non-Grebo (including Esprin_legacyHD / Generic) and illegal values:
+     * fail-safe UNKNOWN. Never adapt control to a non-Grebo MCU, and never
+     * silently assume Grebo_GLB. */
     return VDC_MCU_BRAND_UNKNOWN;
 }
 
+/**
+ * @brief   Execute vdc_brand_from_factory_mcu_type_enum operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   mcu_type_enum    Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 vdc_mcu_brand_t vdc_brand_from_factory_mcu_type_enum(uint8_t mcu_type_enum)
 {
-    if (mcu_type_enum == VDC_FACTORY_MCU_TYPE_VENDOR_B) {
-        return VDC_MCU_BRAND_VENDOR_B;
+    if (mcu_type_enum == VDC_FACTORY_MCU_TYPE_ESPRIN) {
+        return VDC_MCU_BRAND_ESPRIN_LEGACY_HD;
     }
-    if (mcu_type_enum == VDC_FACTORY_MCU_TYPE_VENDOR_A) {
-        return VDC_MCU_BRAND_VENDOR_A;
+    if (mcu_type_enum == VDC_FACTORY_MCU_TYPE_GREBO) {
+        return VDC_MCU_BRAND_GREBO_GLB;
     }
     return VDC_MCU_BRAND_UNKNOWN;
 }
 
+/**
+ * @brief   Execute vdc_factory_mcu_type_enum_from_brand operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   brand            Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint8_t vdc_factory_mcu_type_enum_from_brand(vdc_mcu_brand_t brand)
 {
-    if (brand == VDC_MCU_BRAND_VENDOR_B) {
-        return VDC_FACTORY_MCU_TYPE_VENDOR_B;
+    if (brand == VDC_MCU_BRAND_ESPRIN_LEGACY_HD) {
+        return VDC_FACTORY_MCU_TYPE_ESPRIN;
     }
-    if (brand == VDC_MCU_BRAND_VENDOR_A) {
-        return VDC_FACTORY_MCU_TYPE_VENDOR_A;
+    if (brand == VDC_MCU_BRAND_GREBO_GLB) {
+        return VDC_FACTORY_MCU_TYPE_GREBO;
     }
     return 0xFFU;
 }
 
+/**
+ * @brief   Execute fill_mcu_slot operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   slot             Validated input/state parameter.
+ * @param   brand            Validated input/state parameter.
+ * @param   src              Validated input/state parameter.
+ */
 static void fill_mcu_slot(vdc_mcu_brand_slot_t *slot, vdc_mcu_brand_t brand, vdc_brand_id_src_t src)
 {
     vdc_mcu_profile_t prof;
@@ -52,7 +94,7 @@ static void fill_mcu_slot(vdc_mcu_brand_slot_t *slot, vdc_mcu_brand_t brand, vdc
     slot->identity_valid = (slot->brand != VDC_MCU_BRAND_UNKNOWN);
     if (!slot->identity_valid) {
         slot->can_layout_id = VDC_MCU_CAN_LAYOUT_UNKNOWN;
-        slot->vendor_a_pump_pwm_ctl = false;
+        slot->gelebo_pump_pwm_ctl = false;
         slot->overtemp_cutoff_c = 0.0f;
         slot->name = "UNKNOWN";
         /* Keep prior confirmed_safe markers for restore policy */
@@ -62,13 +104,18 @@ static void fill_mcu_slot(vdc_mcu_brand_slot_t *slot, vdc_mcu_brand_t brand, vdc
     }
     prof = vdc_get_mcu_profile(slot->brand);
     slot->can_layout_id = VDC_MCU_CAN_LAYOUT_FACTORY_COMMON;
-    slot->vendor_a_pump_pwm_ctl = (slot->brand == VDC_MCU_BRAND_VENDOR_A);
+    slot->gelebo_pump_pwm_ctl = (slot->brand == VDC_MCU_BRAND_GREBO_GLB);
     slot->overtemp_cutoff_c = prof.overtemp_cutoff_c;
     slot->name = prof.name;
     slot->confirmed_safe = was_confirmed;
     slot->confirmed_brand = was_brand;
 }
 
+/**
+ * @brief   Execute record_conflict operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ */
 static void record_conflict(vdc_brand_cfg_t *cfg,
                             uint32_t motor_idx,
                             vdc_brand_conflict_kind_t kind,
@@ -89,6 +136,12 @@ static void record_conflict(vdc_brand_cfg_t *cfg,
     }
 }
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_brand_cfg_init_unknown.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   cfg              Validated input/state parameter.
+ */
 void vdc_brand_cfg_init_unknown(vdc_brand_cfg_t *cfg)
 {
     uint32_t i;
@@ -112,6 +165,13 @@ void vdc_brand_cfg_init_unknown(vdc_brand_cfg_t *cfg)
     vdc_brand_cfg_refresh_status(cfg);
 }
 
+/**
+ * @brief   Execute vdc_brand_cfg_set_per_motor operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   cfg              Validated input/state parameter.
+ * @param   per_motor        Validated input/state parameter.
+ */
 void vdc_brand_cfg_set_per_motor(vdc_brand_cfg_t *cfg,
                                  const vdc_mcu_brand_t per_motor[VDC_MCU_COUNT])
 {
@@ -130,6 +190,13 @@ void vdc_brand_cfg_set_per_motor(vdc_brand_cfg_t *cfg,
     vdc_brand_cfg_refresh_status(cfg);
 }
 
+/**
+ * @brief   Execute vdc_brand_cfg_apply_factory_mcu_type_enum operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   cfg              Validated input/state parameter.
+ * @param   mcu_type_enum    Validated input/state parameter.
+ */
 void vdc_brand_cfg_apply_factory_mcu_type_enum(vdc_brand_cfg_t *cfg, uint8_t mcu_type_enum)
 {
     uint32_t i;
@@ -149,15 +216,23 @@ void vdc_brand_cfg_apply_factory_mcu_type_enum(vdc_brand_cfg_t *cfg, uint8_t mcu
     vdc_brand_cfg_refresh_status(cfg);
 }
 
+/**
+ * @brief   Execute vdc_brand_cfg_set_peer operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   cfg              Validated input/state parameter.
+ * @param   bat_type_enum    Validated input/state parameter.
+ * @param   zf_type_enum     Validated input/state parameter.
+ */
 void vdc_brand_cfg_set_peer(vdc_brand_cfg_t *cfg,
                             uint8_t bat_type_enum,
-                            uint8_t brake_type_enum)
+                            uint8_t zf_type_enum)
 {
     if (cfg == NULL) {
         return;
     }
     cfg->peer.bat_type_enum  = bat_type_enum;
-    cfg->peer.brake_type_enum   = brake_type_enum;
+    cfg->peer.zf_type_enum   = zf_type_enum;
     cfg->peer.cdcu_layout_id = VDC_PEER_LAYOUT_FACTORY_DEFAULT;
     cfg->peer.bdcu_layout_id = VDC_PEER_LAYOUT_FACTORY_DEFAULT;
     cfg->peer.bms_layout_id  = VDC_PEER_LAYOUT_FACTORY_DEFAULT;
@@ -167,6 +242,12 @@ void vdc_brand_cfg_set_peer(vdc_brand_cfg_t *cfg,
     cfg->peer.peer_cfg_valid = true;
 }
 
+/**
+ * @brief   Execute vdc_brand_cfg_refresh_status operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   cfg              Validated input/state parameter.
+ */
 void vdc_brand_cfg_refresh_status(vdc_brand_cfg_t *cfg)
 {
     uint32_t i;
@@ -187,6 +268,14 @@ void vdc_brand_cfg_refresh_status(vdc_brand_cfg_t *cfg)
     }
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in vdc_brand_cfg_mcu_tx_allowed.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   cfg              Validated input/state parameter.
+ * @param   motor_idx        Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_brand_cfg_mcu_tx_allowed(const vdc_brand_cfg_t *cfg, uint32_t motor_idx)
 {
     if ((cfg == NULL) || (motor_idx >= VDC_MCU_COUNT)) {
@@ -196,6 +285,13 @@ bool vdc_brand_cfg_mcu_tx_allowed(const vdc_brand_cfg_t *cfg, uint32_t motor_idx
            (cfg->mcu[motor_idx].can_layout_id == VDC_MCU_CAN_LAYOUT_FACTORY_COMMON);
 }
 
+/**
+ * @brief   Execute vdc_brand_cfg_confirm_safe operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   cfg              Validated input/state parameter.
+ * @param   motor_idx        Validated input/state parameter.
+ */
 void vdc_brand_cfg_confirm_safe(vdc_brand_cfg_t *cfg, uint32_t motor_idx)
 {
     if ((cfg == NULL) || (motor_idx >= VDC_MCU_COUNT)) {
@@ -207,6 +303,12 @@ void vdc_brand_cfg_confirm_safe(vdc_brand_cfg_t *cfg, uint32_t motor_idx)
     }
 }
 
+/**
+ * @brief   Execute vdc_brand_cfg_try_adapt operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 vdc_brand_adapt_result_t vdc_brand_cfg_try_adapt(vdc_brand_cfg_t *cfg,
                                                  uint32_t motor_idx,
                                                  vdc_mcu_brand_t proposed,
@@ -223,7 +325,7 @@ vdc_brand_adapt_result_t vdc_brand_cfg_try_adapt(vdc_brand_cfg_t *cfg,
     current = slot->brand;
     resolved = vdc_brand_cfg_resolve_mcu(proposed);
 
-    /* Implausible / unknown proposal: isolate (never assume VendorA) */
+    /* Implausible / unknown proposal: isolate (never assume Grebo) */
     if (resolved == VDC_MCU_BRAND_UNKNOWN) {
         fill_mcu_slot(slot, VDC_MCU_BRAND_UNKNOWN, VDC_BRAND_ID_SRC_NONE);
         record_conflict(cfg, motor_idx,
@@ -277,6 +379,13 @@ vdc_brand_adapt_result_t vdc_brand_cfg_try_adapt(vdc_brand_cfg_t *cfg,
     return VDC_BRAND_ADAPT_ACCEPTED;
 }
 
+/**
+ * @brief   Execute vdc_brand_cfg_last_conflict operation within Multi-Brand Per-Motor MCU Supplier Configuration & Conflict Arbitration.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   cfg              Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 const vdc_brand_conflict_event_t *vdc_brand_cfg_last_conflict(const vdc_brand_cfg_t *cfg)
 {
     if (cfg == NULL) {

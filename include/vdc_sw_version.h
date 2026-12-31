@@ -7,10 +7,10 @@
 
 /* Wen Han 2026-12-29: date-based version vYYYY.MM.DD (Asia/Shanghai).
  * If different firmware is built on the same day, append a unique suffix
- * (.1, .2, ...). F195 remains 14 bytes, padded with ASCII spaces.
+ * (.0, .1, .2, ...). F195 remains 14 bytes, padded with ASCII spaces.
  * Build script tools/link_tc297_bsw.py derives the HEX filename, BUILD_INFO
  * and config/vdc_sw_identity.json from this single definition. */
-#define VDC_SW_VERSION "v2026.12.30.6"
+#define VDC_SW_VERSION "v2026.12.31.9"
 
 typedef char vdc_sw_version_fits_f195[((sizeof(VDC_SW_VERSION) - 1U) <= 14U) ? 1 : -1];
 

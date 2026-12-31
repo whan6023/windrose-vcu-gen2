@@ -8,7 +8,7 @@
  * - Motor 0 (Middle-Left)  & Motor 2 (Rear-Left):  2-gear units (63.849 / 16.566)
  * - Motor 1 (Middle-Right) & Motor 3 (Rear-Right): fixed-ratio units (14.577)
  *
- * VendorA-only. Non-VendorA identification (VendorB_Legacy / Generic) is fail-safe rejected.
+ * Grebo-only. Non-Grebo identification (Esprin_legacyHD / Generic) is fail-safe rejected.
  * in ONE unified firmware binary, plus 10-20 ms fault isolation & torque redistribution.
  */
 #ifndef VDC_MCU_CTRL_H
@@ -113,7 +113,7 @@ typedef struct {
     bool             generic_profile_custom;
 } vdc_mcu_ctrl_ctx_t;
 
-/* Resolve brand from explicit config only; invalid -> UNKNOWN (never assume VendorA) */
+/* Resolve brand from explicit config only; invalid -> UNKNOWN (never assume Grebo) */
 vdc_mcu_brand_t vdc_mcu_resolve_brand(vdc_mcu_brand_t cfg_brand);
 
 /* Extensible Generic MCU profile registration */

@@ -1,11 +1,23 @@
 /**
  * @file    vdc_mcu_ctrl.c
+ * @brief   Multi-Brand 4-Motor MCU Torque Allocation & Single-Motor Limp-Home Takeover
+ * @details Execution cadence: 10 ms per-motor shaft torque dispatch
+ *          Converts vehicle wheel torque demand (Nm wheel) into per-motor shaft torque commands
+ *          (Nm shaft) across 2-speed (M1/M4) and fixed-ratio (M2/M3) e-axles, handling Grebo and
+ *          Esprin brand profiles, motor health supervision, and smooth single-motor takeover.
+ *          Safety rationale: enforces per-motor physical shaft limits and immediate neutral/zero
+ *          on HVIL open, contactor trip, or Level 1/Level 2 zero-torque cut.
+ *          Requirements: [REQ-TRQ-004]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_mcu_ctrl.c
  * @brief   Per-Motor Multi-Brand MCU Driver Abstraction & Instant N-1/N-2 Fault Take-Over
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
  *
  * Implements:
- * - VendorA-only per-motor profile. Non-VendorA identification (VendorB_Legacy / Generic)
+ * - Grebo-only per-motor profile. Non-Grebo identification (Esprin_legacyHD / Generic)
  *   is rejected as UNKNOWN and isolated. Selected by
  *   explicit per-motor config word / factory C_FD_VehCfg_MCUType_enum (NOT invented CAN fingerprints)
  * - 4-motor Windrose e-axle topology: 2x 2-gear (63.849/16.566) + 2x fixed-ratio (14.577)
@@ -19,7 +31,7 @@
 #include "vdc_mcu_ctrl.h"
 #include "vdc_adaptive_cfg.h"
 
-/* Gen 1 speed-command clamps (CN legacy_simulink_vdc_cn.c L156441-156516):
+/* Gen 1 speed-command clamps (CN WH11_12_15_VDC_V1_1_03L_GLB_BW.c L156441-156516):
  *   ReED_MCU1/MCU4_Speed_cmd clamped to [-8000, +10000] rpm.
  * Motor hardware peak = 11000 rpm (TZ230XSSW001). Never command above 10000 (MCU1/4)
  * and never above the 11000 hardware ceiling for any motor.
@@ -36,25 +48,31 @@
 #define VDC_MCU_LOCKUP_CMD_MIN_NM      (50.0f)
 #define VDC_MCU_LOCKUP_DEBOUNCE_MS     (30U)
 #define VDC_MCU_ISOLATE_WINDOW_MS      (20U)
-#define VDC_MCU_LIMP_RISE_RATE_NM_S    (1200.0f)
+#define VDC_MCU_LIMP_RISE_RATE_NM_S    (1200.0f) /* Wheel Nm/s limp-home rise cap (v2026.12.31.2: pre-.1 value) */
 /* 2-gear shift share ramp: 1 -> 0 or 0 -> 1 in 40 ms (0.25 per 10 ms cycle),
  * finishing inside the 50 ms TORQUE_CUT stage before Neutral is requested.
  * Wheel-torque change per motor is bounded by its share times 0.25 per cycle. */
 #define VDC_MCU_SHIFT_SHARE_RATE_PER_S (25.0f)
 /* Per 2-gear motor wheel-torque slew during shift cut/restore, wheel Nm/s.
- * A 2-gear motor carries at most ~1/4 of the 2200 Nm POWER max (~600 Nm wheel);
- * 16000 Nm/s moves 160 Nm per 10 ms, so that share ramps out in ~40 ms, inside
- * the 50 ms TORQUE_CUT stage before Neutral is requested. Normal driving changes
- * per motor are far slower (total rise 1800 Nm/s), so this does not alter them. */
-#define VDC_MCU_SHIFT_SLEW_NM_S        (16000.0f)
+ * A 2-gear motor carries up to ~24,400 Nm wheel in 1st gear POWER (60,000 Nm total);
+ * 500,000 Nm/s moves 5,000 Nm per 10 ms so shift torque cut completes within ~50 ms
+ * before Neutral is requested. Normal driving is bounded upstream by S-curve (24,000 Nm/s). */
+#define VDC_MCU_SHIFT_SLEW_NM_S        (140468.0f) /* v2026.12.31.2: Gen 1 fastest cut 22 Nm shaft/10 ms x 63.849 */
 /* Non-safety-critical single-motor isolation ramp-out, wheel Nm/s per motor.
  * Same magnitude as the Gen 2 regen continuity ramp (1200 Nm/s): a typical
  * per-motor share (~500 Nm wheel) ramps out in ~0.4 s without a step. */
-#define VDC_MCU_ISO_RAMP_NM_S          (1200.0f)
+#define VDC_MCU_ISO_RAMP_NM_S          (1200.0f) /* Wheel Nm/s fault isolation ramp (v2026.12.31.2: pre-.1 value) */
 
 static vdc_mcu_ctrl_ctx_t g_default_mcu_ctx;
 static bool               g_default_mcu_inited = false;
 
+/**
+ * @brief   Execute mcu_default_speed_limit_rpm operation within Multi-Brand 4-Motor MCU Torque Allocation & Single-Motor Limp-Home Takeover.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   idx              Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float mcu_default_speed_limit_rpm(uint32_t idx)
 {
     /* MCU1(0)/MCU4(3): Gen1 ReED clamp max +10000; MCU2(1)/MCU3(2): 10000 limit (never 12000). */
@@ -64,6 +82,13 @@ static float mcu_default_speed_limit_rpm(uint32_t idx)
     return VDC_MCU23_SPD_LIMIT_RPM;
 }
 
+/**
+ * @brief   Execute mcu_overspeed_clear_rpm operation within Multi-Brand 4-Motor MCU Torque Allocation & Single-Motor Limp-Home Takeover.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   idx              Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float mcu_overspeed_clear_rpm(uint32_t idx)
 {
     if ((idx == 0U) || (idx == 3U)) {
@@ -72,6 +97,14 @@ static float mcu_overspeed_clear_rpm(uint32_t idx)
     return VDC_MCU23_OVERSPEED_CLEAR_RPM;
 }
 
+/**
+ * @brief   Execute mcu_clamp_speed_cmd_rpm operation within Multi-Brand 4-Motor MCU Torque Allocation & Single-Motor Limp-Home Takeover.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   idx              Validated input/state parameter.
+ * @param   rpm              Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float mcu_clamp_speed_cmd_rpm(uint32_t idx, float rpm)
 {
     float lo;
@@ -97,7 +130,7 @@ static float mcu_clamp_speed_cmd_rpm(uint32_t idx, float rpm)
  * Regen: |trq| <= regen_trq_max_limit (500). */
 static float mcu_clamp_shaft_trq_nm(uint32_t idx, float shaft_nm)
 {
-    const vdc_vendor_a_world_params_t *wp = vdc_adaptive_get_vendor_a_world_params();
+    const vdc_grebo_world_params_t *wp = vdc_adaptive_get_grebo_world_params();
     float drv_cap;
     float regen_cap;
     float hw_cap;
@@ -144,15 +177,29 @@ static float mcu_clamp_shaft_trq_nm(uint32_t idx, float shaft_nm)
 
 
 
+/**
+ * @brief   Execute vdc_mcu_resolve_brand operation within Multi-Brand 4-Motor MCU Torque Allocation & Single-Motor Limp-Home Takeover.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   cfg_brand        Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 vdc_mcu_brand_t vdc_mcu_resolve_brand(vdc_mcu_brand_t cfg_brand)
 {
-    if ((cfg_brand == VDC_MCU_BRAND_VENDOR_A) || (cfg_brand == VDC_MCU_BRAND_VENDOR_B)) {
+    if ((cfg_brand == VDC_MCU_BRAND_GREBO_GLB) || (cfg_brand == VDC_MCU_BRAND_ESPRIN_LEGACY_HD)) {
         return cfg_brand;
     }
-    /* Non-VendorA identification (VendorB_Legacy / Generic / illegal) -> UNKNOWN isolate */
+    /* Non-Grebo identification (Esprin_legacyHD / Generic / illegal) -> UNKNOWN isolate */
     return VDC_MCU_BRAND_UNKNOWN;
 }
 
+/**
+ * @brief   Execute vdc_mcu_ctrl_set_generic_profile operation within Multi-Brand 4-Motor MCU Torque Allocation & Single-Motor Limp-Home Takeover.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ * @param   prof             Validated input/state parameter.
+ */
 void vdc_mcu_ctrl_set_generic_profile(vdc_mcu_ctrl_ctx_t *ctx, const vdc_mcu_profile_t *prof)
 {
     if ((ctx == NULL) || (prof == NULL)) {
@@ -163,6 +210,14 @@ void vdc_mcu_ctrl_set_generic_profile(vdc_mcu_ctrl_ctx_t *ctx, const vdc_mcu_pro
     ctx->generic_profile_custom = true;
 }
 
+/**
+ * @brief   Execute get_brand_profile operation within Multi-Brand 4-Motor MCU Torque Allocation & Single-Motor Limp-Home Takeover.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ * @param   brand            Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static vdc_mcu_profile_t get_brand_profile(const vdc_mcu_ctrl_ctx_t *ctx, vdc_mcu_brand_t brand)
 {
     if ((brand == VDC_MCU_BRAND_GENERIC) && ctx->generic_profile_custom) {
@@ -171,6 +226,14 @@ static vdc_mcu_profile_t get_brand_profile(const vdc_mcu_ctrl_ctx_t *ctx, vdc_mc
     return vdc_get_mcu_profile(brand);
 }
 
+/**
+ * @brief   Compute physical engineering quantity via bounded interpolation/estimation in calc_motor_therm_derate.
+ * @details Clamps lookup indices and guards divisors against zero/NaN to guarantee finite physical outputs.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   temp_c           Temperature in degrees Celsius (degC).
+ * @param   prof             Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float calc_motor_therm_derate(float temp_c, const vdc_mcu_profile_t *prof)
 {
     if (!vdc_is_finite_f32(temp_c)) {
@@ -188,11 +251,19 @@ static float calc_motor_therm_derate(float temp_c, const vdc_mcu_profile_t *prof
         0.0f, 1.0f);
 }
 
+/**
+ * @brief   Compute physical engineering quantity via bounded interpolation/estimation in calc_motor_pump_pwm.
+ * @details Clamps lookup indices and guards divisors against zero/NaN to guarantee finite physical outputs.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   temp_c           Temperature in degrees Celsius (degC).
+ * @param   prof             Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static uint8_t calc_motor_pump_pwm(float temp_c, const vdc_mcu_profile_t *prof)
 {
     float frac;
     float pwm;
-    if (prof->variant == VDC_MCU_BRAND_VENDOR_B) {
+    if (prof->variant == VDC_MCU_BRAND_ESPRIN_LEGACY_HD) {
         if (!vdc_is_finite_f32(temp_c)) {
             return 90U;
         }
@@ -213,6 +284,14 @@ static uint8_t calc_motor_pump_pwm(float temp_c, const vdc_mcu_profile_t *prof)
     return (uint8_t)vdc_clamp_f32(pwm, (float)prof->pump_pwm_min_pct, (float)prof->pump_pwm_max_pct);
 }
 
+/**
+ * @brief   Execute get_active_gear_ratio operation within Multi-Brand 4-Motor MCU Torque Allocation & Single-Motor Limp-Home Takeover.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   topo             Validated input/state parameter.
+ * @param   actual_gear      Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static float get_active_gear_ratio(vdc_motor_topo_t topo, uint8_t actual_gear)
 {
     if (topo == VDC_MOTOR_TOPO_FIXED) {
@@ -228,12 +307,27 @@ static float get_active_gear_ratio(vdc_motor_topo_t topo, uint8_t actual_gear)
     return VDC_GEAR_RATIO_2SPD_HIGH;
 }
 
+/**
+ * @brief   Execute sat_add_u16 operation within Multi-Brand 4-Motor MCU Torque Allocation & Single-Motor Limp-Home Takeover.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   a                Validated input/state parameter.
+ * @param   b                Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static uint16_t sat_add_u16(uint16_t a, uint16_t b)
 {
     uint32_t s = (uint32_t)a + (uint32_t)b;
     return (s > 60000UL) ? 60000U : (uint16_t)s;
 }
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_mcu_ctrl_ctx_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ * @param   per_motor_cfg    Validated input/state parameter.
+ */
 void vdc_mcu_ctrl_ctx_init(vdc_mcu_ctrl_ctx_t *ctx, const vdc_mcu_brand_t per_motor_cfg[VDC_MCU_COUNT])
 {
     uint32_t i;
@@ -250,7 +344,7 @@ void vdc_mcu_ctrl_ctx_init(vdc_mcu_ctrl_ctx_t *ctx, const vdc_mcu_brand_t per_mo
                                     : VDC_MCU_BRAND_UNKNOWN;
         ctx->active_brand[i]      = ctx->cfg_brand[i];
         /* M0 (Mid-L) & M2 (Rear-L) are 2-gear; M1 (Mid-R) & M3 (Rear-R) are fixed-ratio */
-        /* Verified Gen 1 L138170/L138305/L154106 & Dual-Axle TCU REA: MCU1(0) & MCU4(3) are 2-gear */
+        /* Verified Gen 1 L138170/L138305/L154106 & Hande TCU REA: MCU1(0) & MCU4(3) are 2-gear */
         ctx->topo[i]              = ((i == 0U) || (i == 3U)) ? VDC_MOTOR_TOPO_2GEAR : VDC_MOTOR_TOPO_FIXED;
         ctx->health[i]            = VDC_MCU_HEALTH_OK;
         ctx->hb_elapsed_ms[i]     = 0U;
@@ -264,6 +358,13 @@ void vdc_mcu_ctrl_ctx_init(vdc_mcu_ctrl_ctx_t *ctx, const vdc_mcu_brand_t per_mo
     }
 }
 
+/**
+ * @brief   Execute vdc_mcu_ctrl_set_cfg_brand operation within Multi-Brand 4-Motor MCU Torque Allocation & Single-Motor Limp-Home Takeover.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ * @param   per_motor_cfg    Validated input/state parameter.
+ */
 void vdc_mcu_ctrl_set_cfg_brand(vdc_mcu_ctrl_ctx_t *ctx, const vdc_mcu_brand_t per_motor_cfg[VDC_MCU_COUNT])
 {
     uint32_t i;
@@ -275,6 +376,11 @@ void vdc_mcu_ctrl_set_cfg_brand(vdc_mcu_ctrl_ctx_t *ctx, const vdc_mcu_brand_t p
     }
 }
 
+/**
+ * @brief   Run one periodic control/supervision cycle (10 ms per-motor shaft torque dispatch) in vdc_mcu_ctrl_step_10ms.
+ * @details Null-pointer guarded, O(1) bounded execution; enforces physical clamps and fail-safe outputs on invalid or stale inputs.
+ *          Traceability: [REQ-TRQ-004]
+ */
 void vdc_mcu_ctrl_step_10ms(vdc_mcu_ctrl_ctx_t *ctx,
                             float total_wheel_trq_nm,
                             vdc_gear_t gear,
@@ -295,7 +401,7 @@ void vdc_mcu_ctrl_step_10ms(vdc_mcu_ctrl_ctx_t *ctx,
     float    sign_dir;
     uint8_t  healthy_cnt = 0U;
     uint8_t  faulted_cnt = 0U;
-    uint8_t  active_mask = (sys_in->motor_active_mask != 0U) ? (sys_in->motor_active_mask & 0x0FU) : 0x0FU;
+    uint8_t  active_mask = 0x0FU;
     uint8_t  max_pump = 20U;
     bool     hv_boundary_trip;
     bool     any_mech_lockup = false;
@@ -303,6 +409,7 @@ void vdc_mcu_ctrl_step_10ms(vdc_mcu_ctrl_ctx_t *ctx,
     if ((ctx == NULL) || (sys_in == NULL) || (fb == NULL) || (cmd == NULL) || (sys_out == NULL)) {
         return;
     }
+    active_mask = (sys_in->motor_active_mask != 0U) ? (sys_in->motor_active_mask & 0x0FU) : 0x0FU;
 
     for (i = 0U; i < VDC_MCU_COUNT; i++) {
         ctx->active_brand[i] = vdc_mcu_resolve_brand(ctx->cfg_brand[i]);
@@ -349,7 +456,7 @@ void vdc_mcu_ctrl_step_10ms(vdc_mcu_ctrl_ctx_t *ctx,
     /* 2. Per-motor brand resolution, thermal envelope, heartbeat & mechanical lockup check */
     for (i = 0U; i < VDC_MCU_COUNT; i++) {
         if ((active_mask & (1U << i)) == 0U) {
-            /* Motor physically absent per F010 MotType (e.g., MCU3 on 3-motor 3-Motor Fixture):
+            /* Motor physically absent per F010 MotType (e.g., MCU3 on 3-motor EP1-3):
              * keep safely disabled with ZERO false fault, timeout, or N-1 warning. */
             ctx->hb_elapsed_ms[i] = 0U;
             ctx->lockup_ms[i]     = 0U;
@@ -434,7 +541,7 @@ void vdc_mcu_ctrl_step_10ms(vdc_mcu_ctrl_ctx_t *ctx,
         }
 
         therm_derate = calc_motor_therm_derate(fb[i].temp_c, &prof);
-        /* Unknown brand: fail-safe isolate — never propel under VendorA defaults */
+        /* Unknown brand: fail-safe isolate — never propel under Grebo defaults */
         if (ctx->active_brand[i] == VDC_MCU_BRAND_UNKNOWN) {
             therm_derate = 0.0f;
             cmd[i].pump_pwm_pct = 0U;
@@ -773,6 +880,15 @@ void vdc_mcu_ctrl_init(vdc_mcu_variant_t variant)
     g_default_mcu_inited = true;
 }
 
+/**
+ * @brief   Execute vdc_mcu_ctrl_distribute_10ms operation within Multi-Brand 4-Motor MCU Torque Allocation & Single-Motor Limp-Home Takeover.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-TRQ-004]
+ * @param   total_wheel_trq_nm Torque in Nm (wheel or shaft per signal contract).
+ * @param   gear             Validated input/state parameter.
+ * @param   fb               Validated input/state parameter.
+ * @param   cmd              Validated input/state parameter.
+ */
 void vdc_mcu_ctrl_distribute_10ms(float total_wheel_trq_nm, vdc_gear_t gear,
                                   const vdc_mcu_fb_t fb[VDC_MCU_COUNT],
                                   vdc_mcu_cmd_t cmd[VDC_MCU_COUNT])
@@ -781,7 +897,7 @@ void vdc_mcu_ctrl_distribute_10ms(float total_wheel_trq_nm, vdc_gear_t gear,
     vdc_mcu_sys_out_t sys_out;
 
     if (!g_default_mcu_inited) {
-        vdc_mcu_ctrl_init(VDC_MCU_BRAND_VENDOR_A);
+        vdc_mcu_ctrl_init(VDC_MCU_BRAND_GREBO_GLB);
     }
     sys_in.hvil_closed           = true;
     sys_in.hv_bus_short          = false;

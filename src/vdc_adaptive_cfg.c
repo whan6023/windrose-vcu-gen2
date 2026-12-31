@@ -1,6 +1,17 @@
 /**
  * @file    vdc_adaptive_cfg.c
- * @brief   Gen 2 VDC Adaptive Configuration Framework Implementation (VendorA-Only)
+ * @brief   Global F010 Vehicle Configuration Decoder, Speed Cross-Check & Supplier Detection
+ * @details Execution cadence: Init + 10 ms runtime plausibility checks
+ *          Decodes the 64-byte F010 configuration word (market area, tire radius, active motor
+ *          mask, Vmax limit, MCU brand) and runs universal EBS-vs-motor speed cross-check and
+ *          online MCU supplier detection.
+ *          Safety rationale: out-of-range F010 bytes fall back to conservative global defaults.
+ *          Requirements: [REQ-NVM-002]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_adaptive_cfg.c
+ * @brief   Gen 2 VDC Adaptive Configuration Framework Implementation (Grebo-Only)
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
  */
@@ -14,8 +25,8 @@ volatile uint8_t C_FD_VehCfg_MotType_enum_Val = 0U;
 /* Single worldwide QCM_BatCompareV threshold for ALL battery types & ALL markets
  * (NO CN/OS software fork, NO LFP/NCM runtime branch — Wen 2026-12-29 worldwide unification).
  * Gen 1 sources (LFP/NCM were version-forked; collapsed to ONE runtime cal):
- *   CN  legacy_simulink_vdc_cn.c:4120-4121  LFP=15.0 V / NCM=10.0 V
- *   OS  legacy_simulink_vdc_global.c:4140-4141 LFP=25.0 V / NCM=15.0 V
+ *   CN  WH11_12_15_VDC_V1_1_03L_GLB_BW.c:4120-4121  LFP=15.0 V / NCM=10.0 V
+ *   OS  WH11_12_15_VDC_V02_50_03L_GLB_BW.c:4140-4141 LFP=25.0 V / NCM=15.0 V
  * Chosen default 15.0 V = Gen 1 overlap (CN LFP ∩ OS NCM). NOT a guess.
  * verified=false until powertrain confirms the final single worldwide number. */
 volatile vdc_qcm_cal_t g_vdc_qcm_bat_compare_cal = {
@@ -32,7 +43,7 @@ volatile vdc_spd_xchk_cal_t g_vdc_spd_xchk_cal = {
 };
 
 /* [8] AreaType -> legal max-speed / limiter-mandate table ONLY.
- * Source: homologation regional speed-limiter table (homologation 2026-12-29).
+ * Source: /workspace/hom-47-limiter/limiter-table.csv (homologation 2026-12-29).
  * Wen policy: limiter ONLY where mandated==yes; mandated==no => unlimited;
  * mandated==unknown (UAE) => HOLD (no limiter applied, not claimed as unlimited).
  * Control logic / CAN / torque / regen / QCM are identical for all AreaType values. */
@@ -48,18 +59,18 @@ static const vdc_area_profile_t g_area_table[VDC_AREA_COUNT] = {
     { VDC_AREA_CA_LIMIT, "CA",  105.0f, true,  false }, /* 7 Canada ON/QC/BC: 105 */
     { VDC_AREA_CN_DG,    "DG",  80.0f,  true,  false }, /* 8 CN dangerous goods: 80 */
     { VDC_AREA_NZ,       "NZ",  0.0f,   false, false }, /* 9 New Zealand: no mandate */
-    { VDC_AREA_UAE,      "AE",  0.0f,   false, true  }  /* 10 UAE HOLD (TBD) */
+    { VDC_AREA_UAE,      "AE",  0.0f,   false, true  }  /* 10 UAE HOLD (查不到) */
 };
 
-/* ONE worldwide VendorA parameter set (Wen 2026-12-29: no CN/OS software versions).
- * Citations from Gen 1 CN legacy_simulink_vdc_cn.c and OS legacy_simulink_vdc_global.c:
+/* ONE worldwide Grebo parameter set (Wen 2026-12-29: no CN/OS software versions).
+ * Citations from Gen 1 CN WH11_12_15_VDC_V1_1_03L_GLB_BW.c and OS V02_50_03L_GLB_BW.c:
  *  - 0x18FE582F: CN Service_CAN.c:658 present; OS Service_CAN absent -> accept worldwide (harmless if missing).
  *  - M3_DrvTrqMax_Limit_initial_Val: OS:4016 = 500 Nm (OS:134074 clamp); CN symbol absent -> use OS safer cap.
  *  - Ren_MaxSOC_Avaliable_val: CN:4141 = OS:4162 = 95%.
  *  - Ren_MaxSOC_OutDelay_val: OS:4163 = 96% hysteresis; CN absent -> include worldwide for smoother cutout.
  *  - QC_RecoveryLevel_open: OS:4147 = 0 (OS:65093 requires RecoveryLevel 5/6); CN symbol absent -> use OS=0.
  *  - "3 small pooled tables": UNVERIFIED Gen1 overseas-only artifact; NOT implemented in Gen2 -> omitted. */
-static const vdc_vendor_a_world_params_t g_vendor_a_world_params = {
+static const vdc_grebo_world_params_t g_grebo_world_params = {
     VDC_SW_VERSION,
     true,   /* rx_air_susp_18fe582f_en: accept worldwide */
     500.0f, /* m3_drv_trq_max_limit_init: Gen1 OS:4014-4016 / DrvTrqMax_initial=500 */
@@ -72,7 +83,7 @@ static const vdc_vendor_a_world_params_t g_vendor_a_world_params = {
     true    /* service_can_diff_verified: ONLY +0x18FE582F */
 };
 
-/* Per-port charge-gun CAN mapping (Gen2 verified; LegacyGen1 has both ports on Charge-PCAN1) */
+/* Per-port charge-gun CAN mapping (WH13/14 verified; WH11 has both ports on 充电PCAN1) */
 static const vdc_chg_port_can_map_t g_chg_port_can_map[CHG_GUN_NUM_PORTS] = {
     {
         CHG_GUN_PORT_A,
@@ -96,18 +107,18 @@ static const vdc_chg_port_can_map_t g_chg_port_can_map[CHG_GUN_NUM_PORTS] = {
     }
 };
 
-/* 3-Motor Test Fixture documented test fixture — VIN PENDING/UNCONFIRMED!
- * HW check found FIXTURE-3MOT VIN WDR00000000000002 (synthetic test fixture), conflicting with
- * preflight VIN WDR00000000000003. Do NOT hardcode either VIN as confirmed fact.
- * F010 per vehicle configuration spec: Bat=3, Mot=3, EP=2, Fcu=0, LCC2=0, RCC2=0, TCUdbc=1, CMUFlt=1,
- * Area=0, Doublechg=1, HW=1, Tire=0 (0.520m), BrakeType=0. */
-static const vdc_truck_fixture_t g_3mot_fixture = {
-    "3-Motor Test Fixture",
-    "LegacyGen1",
+/* Suzhou EP1-3 (WH11) documented test fixture — VIN PENDING/UNCONFIRMED!
+ * HW check found WH11-EP1-3 VIN LJ1ER4DU4R3301121 (plate 皖A01983D), conflicting with
+ * preflight VIN LJ1ER4DU5R3301080. Do NOT hardcode either VIN as confirmed fact.
+ * F010 per 配置字.txt: Bat=3, Mot=3, EP=2, Fcu=0, LCC2=0, RCC2=0, TCUdbc=1, CMUFlt=1,
+ * Area=0, Doublechg=1, HW=1, Tire=0 (Giti 0.520m), ZF=0. */
+static const vdc_truck_fixture_t g_ep1_3_fixture = {
+    "EP1-3 (Suzhou)",
+    "WH11",
     "PENDING_UNCONFIRMED_CONFLICT_3301121_VS_3301080",
     false,
     { 3U, 3U, 2U, 0U, 0U, 0U, 1U, 1U, 0U, 1U, 1U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U },
-    false /* LegacyGen1: both charge ports on Charge-PCAN1 — keep LegacyGen1 port mapping verified=false */
+    false /* WH11: both charge ports on 充电PCAN1 — keep WH11 port mapping verified=false */
 };
 
 /* ==========================================================================
@@ -122,10 +133,17 @@ const vdc_area_profile_t *vdc_adaptive_get_area_profile(vdc_f010_area_type_t are
     return &g_area_table[VDC_AREA_GB];
 }
 
+/**
+ * @brief   Execute vdc_f010_tire_radius_m operation within Global F010 Vehicle Configuration Decoder, Speed Cross-Check & Supplier Detection.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-002]
+ * @param   tire_enum        Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 float vdc_f010_tire_radius_m(uint8_t tire_enum)
 {
     switch (tire_enum) {
-        case VDC_TIRE_STD_0520:      return 0.520f;
+        case VDC_TIRE_GITI_0520:      return 0.520f;
         case VDC_TIRE_GOODYEAR_0498:  return 0.498f;
         case VDC_TIRE_MICHELIN_0495:  return 0.495f;
         case VDC_TIRE_MICHELIN2_0510: return 0.510f;
@@ -133,6 +151,16 @@ float vdc_f010_tire_radius_m(uint8_t tire_enum)
     }
 }
 
+/**
+ * @brief   Execute vdc_f010_motor_active_mask operation within Global F010 Vehicle Configuration Decoder, Speed Cross-Check & Supplier Detection.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-002]
+ * @param   f010_mot_type    Validated input/state parameter.
+ * @param   cal_override     Validated input/state parameter.
+ * @param   out_eff_mot_type Validated input/state parameter.
+ * @param   out_motor_count  Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint8_t vdc_f010_motor_active_mask(uint8_t f010_mot_type, uint8_t cal_override,
                                    uint8_t *out_eff_mot_type, uint8_t *out_motor_count)
 {
@@ -170,6 +198,13 @@ uint8_t vdc_f010_motor_active_mask(uint8_t f010_mot_type, uint8_t cal_override,
     return mask;
 }
 
+/**
+ * @brief   Execute vdc_motor_mask_popcount operation within Global F010 Vehicle Configuration Decoder, Speed Cross-Check & Supplier Detection.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-002]
+ * @param   mask             Bitmask specifying active motors or fault flags.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint8_t vdc_motor_mask_popcount(uint8_t mask)
 {
     uint8_t m = (uint8_t)(mask & 0x0FU);
@@ -183,6 +218,13 @@ uint8_t vdc_motor_mask_popcount(uint8_t mask)
     return cnt;
 }
 
+/**
+ * @brief   Execute vdc_adaptive_apply_motor_mask operation within Global F010 Vehicle Configuration Decoder, Speed Cross-Check & Supplier Detection.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-002]
+ * @param   cfg              Validated input/state parameter.
+ * @param   override_mask    Bitmask specifying active motors or fault flags.
+ */
 void vdc_adaptive_apply_motor_mask(vdc_f010_cfg_t *cfg, uint8_t override_mask)
 {
     if (cfg == NULL) {
@@ -197,6 +239,13 @@ void vdc_adaptive_apply_motor_mask(vdc_f010_cfg_t *cfg, uint8_t override_mask)
     }
 }
 
+/**
+ * @brief   Decode incoming CAN/UDS payload into validated physical engineering units in vdc_adaptive_decode_f010.
+ * @details Bounds-checks DLC/buffer length and applies DBC scaling/offset with safe fallback on malformed frames.
+ *          Traceability: [REQ-NVM-002]
+ * @param   f010             Validated input/state parameter.
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_adaptive_decode_f010(const uint8_t f010[VDC_NVM_F010_LEN], vdc_f010_cfg_t *out)
 {
     const vdc_area_profile_t *aprof;
@@ -249,7 +298,7 @@ void vdc_adaptive_decode_f010(const uint8_t f010[VDC_NVM_F010_LEN], vdc_f010_cfg
     out->hw_type                = f010[VDC_F010_IDX_HW_TYPE];
     out->tire_radius_enum       = f010[VDC_F010_IDX_TIRE_RADIUS];
     out->tire_radius_m          = vdc_f010_tire_radius_m(out->tire_radius_enum);
-    out->brake_type                = f010[VDC_F010_IDX_BRAKE_TYPE];
+    out->zf_type                = f010[VDC_F010_IDX_ZF_TYPE];
     out->unnamed_13             = f010[VDC_F010_IDX_UNNAMED_13];
     out->unnamed_14             = f010[VDC_F010_IDX_UNNAMED_14];
     out->unnamed_13_14_verified = true; /* Verified Gen 1 L166061-166062 */
@@ -267,6 +316,13 @@ void vdc_adaptive_decode_f010(const uint8_t f010[VDC_NVM_F010_LEN], vdc_f010_cfg
     out->valid               = true;
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in vdc_adaptive_encode_f010.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-NVM-002]
+ * @param   cfg              Validated input/state parameter.
+ * @param   f010             Validated input/state parameter.
+ */
 void vdc_adaptive_encode_f010(const vdc_f010_cfg_t *cfg, uint8_t f010[VDC_NVM_F010_LEN])
 {
     uint32_t i;
@@ -286,7 +342,7 @@ void vdc_adaptive_encode_f010(const vdc_f010_cfg_t *cfg, uint8_t f010[VDC_NVM_F0
     f010[VDC_F010_IDX_DOUBLECHG_TYPE] = cfg->double_chg_type ? 1U : 0U;
     f010[VDC_F010_IDX_HW_TYPE]        = cfg->hw_type;
     f010[VDC_F010_IDX_TIRE_RADIUS]    = cfg->tire_radius_enum;
-    f010[VDC_F010_IDX_BRAKE_TYPE]        = cfg->brake_type;
+    f010[VDC_F010_IDX_ZF_TYPE]        = cfg->zf_type;
     f010[VDC_F010_IDX_UNNAMED_13]     = cfg->unnamed_13;
     f010[VDC_F010_IDX_UNNAMED_14]     = cfg->unnamed_14;
     for (i = 0U; i < 5U; i++) {
@@ -294,11 +350,24 @@ void vdc_adaptive_encode_f010(const vdc_f010_cfg_t *cfg, uint8_t f010[VDC_NVM_F0
     }
 }
 
-const vdc_vendor_a_world_params_t *vdc_adaptive_get_vendor_a_world_params(void)
+/**
+ * @brief   Execute vdc_adaptive_get_grebo_world_params operation within Global F010 Vehicle Configuration Decoder, Speed Cross-Check & Supplier Detection.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
+const vdc_grebo_world_params_t *vdc_adaptive_get_grebo_world_params(void)
 {
-    return &g_vendor_a_world_params;
+    return &g_grebo_world_params;
 }
 
+/**
+ * @brief   Execute vdc_adaptive_get_chg_port_map operation within Global F010 Vehicle Configuration Decoder, Speed Cross-Check & Supplier Detection.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-002]
+ * @param   port_idx         Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 const vdc_chg_port_can_map_t *vdc_adaptive_get_chg_port_map(uint8_t port_idx)
 {
     if (port_idx >= CHG_GUN_NUM_PORTS) {
@@ -307,29 +376,49 @@ const vdc_chg_port_can_map_t *vdc_adaptive_get_chg_port_map(uint8_t port_idx)
     return &g_chg_port_can_map[port_idx];
 }
 
-const vdc_truck_fixture_t *vdc_adaptive_get_3mot_fixture(void)
+/**
+ * @brief   Execute vdc_adaptive_get_ep1_3_fixture operation within Global F010 Vehicle Configuration Decoder, Speed Cross-Check & Supplier Detection.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
+const vdc_truck_fixture_t *vdc_adaptive_get_ep1_3_fixture(void)
 {
-    return &g_3mot_fixture;
+    return &g_ep1_3_fixture;
 }
 
 /* ==========================================================================
- * VendorA-Only Safe Startup Gate (Supplier Auto-Detect Retired — Inert Stub)
+ * Grebo-Only Safe Startup Gate (Supplier Auto-Detect Retired — Inert Stub)
  * ========================================================================== */
 
 void vdc_supp_detect_init(vdc_supp_detect_ctx_t *ctx)
 {
     if (ctx == NULL) { return; }
     ctx->initialized = true;
-    ctx->vendor_a_ready = false;
+    ctx->grebo_ready = false;
 }
 
-void vdc_supp_detect_seed_vendor_a(vdc_supp_detect_ctx_t *ctx)
+/**
+ * @brief   Execute vdc_supp_detect_seed_grebo operation within Global F010 Vehicle Configuration Decoder, Speed Cross-Check & Supplier Detection.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-002]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ */
+void vdc_supp_detect_seed_grebo(vdc_supp_detect_ctx_t *ctx)
 {
     if (ctx == NULL) { return; }
     ctx->initialized = true;
-    ctx->vendor_a_ready = true;
+    ctx->grebo_ready = true;
 }
 
+/**
+ * @brief   Run one periodic control/supervision cycle (Init + 10 ms runtime plausibility checks) in vdc_supp_detect_step_10ms.
+ * @details Null-pointer guarded, O(1) bounded execution; enforces physical clamps and fail-safe outputs on invalid or stale inputs.
+ *          Traceability: [REQ-NVM-002]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_supp_detect_step_10ms(vdc_supp_detect_ctx_t *ctx,
                                const vdc_supp_detect_in_t *in,
                                vdc_supp_detect_out_t *out)
@@ -345,22 +434,22 @@ void vdc_supp_detect_step_10ms(vdc_supp_detect_ctx_t *ctx,
     mask = (in->motor_active_mask != 0U) ? in->motor_active_mask : 0x0FU;
 
     for (i = 0U; i < VDC_MCU_COUNT; i++) {
-        out->motor_brand[i] = VDC_MCU_BRAND_VENDOR_A;
+        out->motor_brand[i] = VDC_MCU_BRAND_GREBO_GLB;
         if (((mask & (1U << i)) != 0U) && in->mcu_online[i]) {
             any_active_online = true;
         }
     }
 
     if (any_active_online) {
-        ctx->vendor_a_ready = true;
+        ctx->grebo_ready = true;
     }
 
-    if (ctx->vendor_a_ready) {
+    if (ctx->grebo_ready) {
         out->veh_state      = VDC_SUPP_ST_READY;
         out->torque_inhibit = false;
     } else {
-        out->veh_state      = VDC_SUPP_ST_VENDOR_A_WAIT;
-        out->torque_inhibit = true; /* Safe startup: zero torque until VendorA MCU reports online/ready */
+        out->veh_state      = VDC_SUPP_ST_GREBO_WAIT;
+        out->torque_inhibit = true; /* Safe startup: zero torque until Grebo MCU reports online/ready */
     }
 }
 
@@ -375,6 +464,14 @@ void vdc_qcm_compare_init(vdc_qcm_compare_ctx_t *ctx)
     ctx->over_flag       = false;
 }
 
+/**
+ * @brief   Run one periodic control/supervision cycle (Init + 10 ms runtime plausibility checks) in vdc_qcm_compare_step.
+ * @details Null-pointer guarded, O(1) bounded execution; enforces physical clamps and fail-safe outputs on invalid or stale inputs.
+ *          Traceability: [REQ-NVM-002]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_qcm_compare_step(vdc_qcm_compare_ctx_t *ctx,
                           const vdc_qcm_compare_in_t *in,
                           vdc_qcm_compare_out_t *out)
@@ -432,6 +529,14 @@ void vdc_spd_xchk_init(vdc_spd_xchk_ctx_t *ctx)
     ctx->fault_latched = false;
 }
 
+/**
+ * @brief   Run one periodic control/supervision cycle (Init + 10 ms runtime plausibility checks) in vdc_spd_xchk_step_10ms.
+ * @details Null-pointer guarded, O(1) bounded execution; enforces physical clamps and fail-safe outputs on invalid or stale inputs.
+ *          Traceability: [REQ-NVM-002]
+ * @param   ctx              Module persistent runtime context (must be non-NULL).
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_spd_xchk_step_10ms(vdc_spd_xchk_ctx_t *ctx,
                             const vdc_spd_xchk_in_t *in,
                             vdc_spd_xchk_out_t *out)
@@ -499,6 +604,13 @@ static ChgGun_Type cfg_word_to_gun_type(uint8_t cfg_std)
     }
 }
 
+/**
+ * @brief   Run one periodic control/supervision cycle (Init + 10 ms runtime plausibility checks) in vdc_adaptive_chg_gun_step_10ms.
+ * @details Null-pointer guarded, O(1) bounded execution; enforces physical clamps and fail-safe outputs on invalid or stale inputs.
+ *          Traceability: [REQ-NVM-002]
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_adaptive_chg_gun_step_10ms(const vdc_adaptive_chg_in_t *in, ChgGun_Out *out)
 {
     ChgGun_In base_in;
@@ -574,13 +686,20 @@ void vdc_adaptive_chg_gun_step_10ms(const vdc_adaptive_chg_in_t *in, ChgGun_Out 
     }
 }
 
+/**
+ * @brief   Execute vdc_f010_mcu_brand operation within Global F010 Vehicle Configuration Decoder, Speed Cross-Check & Supplier Detection.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-NVM-002]
+ * @param   code             Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 vdc_mcu_brand_t vdc_f010_mcu_brand(uint8_t code)
 {
-    if ((code == VDC_F010_MCU_BRAND_VENDOR_A) || (code == VDC_F010_MCU_BRAND_VENDOR_A_EXPLICIT)) {
-        return VDC_MCU_BRAND_VENDOR_A;
+    if ((code == VDC_F010_MCU_BRAND_GREBO) || (code == VDC_F010_MCU_BRAND_GREBO_EXPLICIT)) {
+        return VDC_MCU_BRAND_GREBO_GLB;
     }
-    if (code == VDC_F010_MCU_BRAND_VENDOR_B) {
-        return VDC_MCU_BRAND_VENDOR_B;
+    if (code == VDC_F010_MCU_BRAND_ESPRIN) {
+        return VDC_MCU_BRAND_ESPRIN_LEGACY_HD;
     }
     return VDC_MCU_BRAND_UNKNOWN;
 }

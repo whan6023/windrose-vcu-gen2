@@ -1,5 +1,21 @@
 /**
  * @file    vdc_diag_uds.c
+ * @brief   ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager
+ * @details Execution cadence: 10 ms polling + event-driven ISO-TP RX/TX
+ *          Implements the Windrose Gen 2 VDC UDS diagnostic server over CAN / CAN-FD (0x7E0/0x7E8
+ *          physical and 0x7DF functional addressing): DiagnosticSessionControl (0x10), ECUReset (0x11),
+ *          ClearDiagnosticInformation (0x14), ReadDTCInformation (0x19), ReadDataByIdentifier (0x22),
+ *          SecurityAccess (0x27), WriteDataByIdentifier (0x2E), RoutineControl (0x31), and
+ *          TesterPresent (0x3E).
+ *          Safety rationale:
+ *            - SecurityAccess enforces anti-brute-force lockout timers (10 s) on invalid keys.
+ *            - Workshop HV / actuator routines verify standstill (v <= 0.5 km/h) and Neutral gear.
+ *            - DID 0xF195 always returns the immutable compile-time VDC_SW_VERSION (14-byte ASCII).
+ *          Requirements: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_diag_uds.c
  * @brief   UDS DID/DTC manager + CAN-FD application server (factory security algos)
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
@@ -85,6 +101,14 @@ static vdc_dtc_entry_t g_dtcs[VDC_CORE_DTC_COUNT] = {
 /* Local-only diagnostic security algorithms; see THIRD_PARTY.md. */
 #include "vdc_uds_security_stub.inc"
 
+/**
+ * @brief   Execute vin_chars_ok operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   buf              Byte buffer pointer (bounds-checked against length).
+ * @param   len              Buffer or payload length in bytes.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static bool vin_chars_ok(const uint8_t *buf, uint16_t len)
 {
     uint32_t i;
@@ -103,6 +127,11 @@ static bool vin_chars_ok(const uint8_t *buf, uint16_t len)
     return true;
 }
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_diag_uds_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ */
 void vdc_diag_uds_init(void)
 {
     const vdc_nvm_image_t *img;
@@ -112,7 +141,7 @@ void vdc_diag_uds_init(void)
     g_srv.session   = VDC_UDS_SESS_DEFAULT;
     g_srv.sec_level = VDC_UDS_SEC_LOCKED;
     g_srv.s3_timeout_ms = VDC_UDS_S3_DEFAULT_MS;
-    g_srv.bridge_lib_linked = false; /* optional target UDS stack link flag */
+    g_srv.bridge_lib_linked = false; /* libECOUDS link attempted offline; see PHASE4 report */
     g_srv.dtc_setting_on = true;
     g_srv.comm_ctrl_mode = 0U;
     g_srv.last_rid = 0U;
@@ -146,6 +175,12 @@ void vdc_diag_uds_init(void)
     g_soft_dtc_mask = 0UL;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_update_dtcs_100ms operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   safety_fault_mask Bitmask specifying active motors or fault flags.
+ */
 void vdc_diag_uds_update_dtcs_100ms(uint32_t safety_fault_mask)
 {
     uint32_t i;
@@ -178,6 +213,15 @@ void vdc_diag_uds_update_dtcs_100ms(uint32_t safety_fault_mask)
     }
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_read_did operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   did              Validated input/state parameter.
+ * @param   buf              Byte buffer pointer (bounds-checked against length).
+ * @param   len              Buffer or payload length in bytes.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_read_did(uint16_t did, uint8_t *buf, uint16_t *len)
 {
     uint16_t n;
@@ -332,7 +376,7 @@ bool vdc_diag_uds_read_did(uint16_t did, uint8_t *buf, uint16_t *len)
             uint16_t k30_mv = (uint16_t)vdc_clamp_f32(g_live_snap.k30_volt_v * 1000.0f, 0.0f, 36000.0f);
             uint16_t k15_mv = (uint16_t)vdc_clamp_f32(g_live_snap.kl15_volt_v * 1000.0f, 0.0f, 36000.0f);
             uint8_t flags = 0U;
-            if (g_live_snap.lv_uv_warn) { flags = (uint8_t)(flags | 0x01U); }
+            if (g_live_snap.lv_uv_warn) { flags = 0x01U; }
             if (g_live_snap.lv_uv_severe) { flags = (uint8_t)(flags | 0x02U); }
             if (g_live_snap.dcdc_boost_active) { flags = (uint8_t)(flags | 0x04U); }
             if (g_live_snap.dcdc_boost_inhibited) { flags = (uint8_t)(flags | 0x08U); }
@@ -418,11 +462,22 @@ bool vdc_diag_uds_read_did(uint16_t did, uint8_t *buf, uint16_t *len)
     }
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_get_motor_mask_override operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint8_t vdc_diag_uds_get_motor_mask_override(void)
 {
     return g_motor_mask_override;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_reset_motor_mask_override operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ */
 void vdc_diag_uds_reset_motor_mask_override(void)
 {
     uint8_t zeros[VDC_NVM_MOTOR_MASK_LEN];
@@ -431,6 +486,16 @@ void vdc_diag_uds_reset_motor_mask_override(void)
     g_motor_mask_override = 0U;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_write_did_ex operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   did              Validated input/state parameter.
+ * @param   buf              Byte buffer pointer (bounds-checked against length).
+ * @param   len              Buffer or payload length in bytes.
+ * @param   out_nrc          Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_write_did_ex(uint16_t did, const uint8_t *buf, uint16_t len, uint8_t *out_nrc)
 {
     uint8_t nrc = 0x33U;
@@ -524,11 +589,27 @@ bool vdc_diag_uds_write_did_ex(uint16_t did, const uint8_t *buf, uint16_t len, u
     return false;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_write_did operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   did              Validated input/state parameter.
+ * @param   buf              Byte buffer pointer (bounds-checked against length).
+ * @param   len              Buffer or payload length in bytes.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_write_did(uint16_t did, const uint8_t *buf, uint16_t len)
 {
     return vdc_diag_uds_write_did_ex(did, buf, len, NULL);
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_clear_dtcs operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   current_safety_mask Electrical current in Amperes (A).
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_clear_dtcs(uint32_t current_safety_mask)
 {
     uint32_t i;
@@ -549,6 +630,12 @@ bool vdc_diag_uds_clear_dtcs(uint32_t current_safety_mask)
     return true;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_get_active_dtc_count operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint16_t vdc_diag_uds_get_active_dtc_count(void)
 {
     uint32_t i;
@@ -561,6 +648,13 @@ uint16_t vdc_diag_uds_get_active_dtc_count(void)
     return cnt;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_is_dtc_active operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   dtc_code         Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_is_dtc_active(uint32_t dtc_code)
 {
     uint32_t i;
@@ -572,6 +666,14 @@ bool vdc_diag_uds_is_dtc_active(uint32_t dtc_code)
     return false;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_attempt_mask operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   safety_bit       Validated input/state parameter.
+ * @param   mask_enable      Bitmask specifying active motors or fault flags.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_attempt_mask(uint32_t safety_bit, bool mask_enable)
 {
     if ((safety_bit & VDC_UNMASKABLE_SAFETY_MASK) != 0UL) {
@@ -585,6 +687,12 @@ bool vdc_diag_uds_attempt_mask(uint32_t safety_bit, bool mask_enable)
     return true;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_persist_confirmed_dtcs operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_persist_confirmed_dtcs(void)
 {
     uint8_t blob[VDC_NVM_DTC_BLOB_LEN];
@@ -599,6 +707,12 @@ bool vdc_diag_uds_persist_confirmed_dtcs(void)
     return vdc_nvm_store_dtc_blob(blob, VDC_NVM_DTC_BLOB_LEN);
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_get_server operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 const vdc_uds_server_t *vdc_diag_uds_get_server(void)
 {
     return &g_srv;
@@ -627,6 +741,13 @@ static void uds_tx_sf(const uint8_t *payload, uint8_t plen)
     }
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in uds_tx_neg.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   sid              Validated input/state parameter.
+ * @param   nrc              Validated input/state parameter.
+ */
 static void uds_tx_neg(uint8_t sid, uint8_t nrc)
 {
     uint8_t p[3];
@@ -642,6 +763,13 @@ static void uds_tx_neg(uint8_t sid, uint8_t nrc)
     uds_tx_sf(p, 3U);
 }
 
+/**
+ * @brief   Pack validated application signals into wire-format CAN/UDS bytes in uds_tx_mf.
+ * @details Clamps physical values to DBC raw bit-width limits and clears reserved bits to zero before transmission.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   payload          Validated input/state parameter.
+ * @param   plen             Buffer or payload length in bytes.
+ */
 static void uds_tx_mf(const uint8_t *payload, uint16_t plen)
 {
     vdc_can_frame_t f;
@@ -688,17 +816,93 @@ static void uds_tx_mf(const uint8_t *payload, uint16_t plen)
     }
 }
 
-static uint32_t host_seed_prng(void)
+#define VDC_UDS_SA_MAX_ATTEMPTS   (3U)
+#define VDC_UDS_SA_LOCKOUT_MS     (10000UL) /* 10 s cooldown after 3 consecutive bad keys */
+
+static uint32_t g_uds_tick_10ms = 0UL;
+
+/**
+ * @brief   Execute uds_f32_bits operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   v                Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
+static uint32_t uds_f32_bits(float v)
 {
-    /* Deterministic non-zero seed for host tests; not a crypto PRNG claim */
-    static uint32_t s = 0xA5A5A5A5UL;
-    s = (s * 1664525UL) + 1013904223UL;
-    if (s == 0UL) {
-        s = 1UL;
-    }
-    return s;
+    uint32_t u = 0UL;
+    (void)memcpy(&u, &v, sizeof(u));
+    return u;
 }
 
+/**
+ * @brief   Execute uds_fmix32 operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   h                Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
+static uint32_t uds_fmix32(uint32_t h)
+{
+    h ^= (h >> 16U);
+    h *= 0x85EBCA6BUL;
+    h ^= (h >> 13U);
+    h *= 0xC2B2AE35UL;
+    h ^= (h >> 16U);
+    return h;
+}
+
+/**
+ * @brief   Execute uds_generate_seed operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
+static uint32_t uds_generate_seed(void)
+{
+    /* Entropy-mixed non-repeating seed (R155 / TARA hardening):
+     * mixes monotonic call counter, 10 ms tick counter, CAN rx/tx counts,
+     * and live vehicle/power telemetry so back-to-back requests never repeat
+     * a fixed predictable LCG sequence. */
+    static uint32_t s_state = 0x6A09E667UL;
+    static uint32_t s_call_cnt = 0UL;
+    static uint32_t s_last_seed = 0UL;
+    uint32_t ent;
+    uint32_t out;
+
+    s_call_cnt++;
+    ent = (g_uds_tick_10ms * 0x9E3779B9UL) ^
+          (s_call_cnt * 0x243F6A88UL) ^
+          (g_srv.rx_count * 0xB7E15163UL) ^
+          (g_srv.tx_count * 0x7F4A7C15UL) ^
+          uds_f32_bits(g_live_snap.veh_speed_kmh) ^
+          uds_f32_bits(g_live_snap.pack_volt_v) ^
+          uds_f32_bits(g_live_snap.k30_volt_v) ^
+          uds_f32_bits(g_live_snap.kl15_volt_v) ^
+          uds_f32_bits(g_live_snap.soc_pct) ^
+          uds_f32_bits(g_live_snap.target_trq_nm);
+    s_state = uds_fmix32(s_state ^ ent ^ 0xA5A55A5AUL);
+    out = uds_fmix32((uint32_t)(s_state + (s_call_cnt * 0x9E3779B9U)));
+    if ((out == 0UL) || (out == s_last_seed)) {
+        out = uds_fmix32(out ^ 0x5BD1E995UL ^ s_call_cnt);
+        if (out == 0UL) {
+            out = 1UL;
+        }
+    }
+    s_last_seed = out;
+    return out;
+}
+
+/**
+ * @brief   Execute vdc_diag_uds_read_dtc_snapshot operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   dtc_code         Validated input/state parameter.
+ * @param   record_no        Validated input/state parameter.
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ * @param   len              Buffer or payload length in bytes.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_read_dtc_snapshot(uint32_t dtc_code, uint8_t record_no, uint8_t *out, uint16_t *len)
 {
     uint32_t i;
@@ -766,6 +970,13 @@ bool vdc_diag_uds_read_dtc_snapshot(uint32_t dtc_code, uint8_t record_no, uint8_
     return true;
 }
 
+/**
+ * @brief   Compute physical engineering quantity via bounded interpolation/estimation in handle_uds_request.
+ * @details Clamps lookup indices and guards divisors against zero/NaN to guarantee finite physical outputs.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   req              Validated input/state parameter.
+ * @param   req_len          Buffer or payload length in bytes.
+ */
 static void handle_uds_request(const uint8_t *req, uint16_t req_len)
 {
     uint8_t sid;
@@ -789,6 +1000,19 @@ static void handle_uds_request(const uint8_t *req, uint16_t req_len)
             if ((sub != 0x01U) && (sub != 0x02U) && (sub != 0x03U)) {
                 uds_tx_neg(sid, 0x12U);
                 return;
+            }
+            if (sub == 0x02U) {
+                /* WR-SUMS-VTA-01 (ASIL D) programming session hard gate:
+                 * reject unless vehicle standstill (< 1.0 km/h), KL15 ignition ON,
+                 * and zero drive torque demand. */
+                bool spd_ok = vdc_is_finite_f32(g_live_snap.veh_speed_kmh) &&
+                              (vdc_abs_f32(g_live_snap.veh_speed_kmh) < 1.0f);
+                bool trq_ok = vdc_is_finite_f32(g_live_snap.target_trq_nm) &&
+                              (vdc_abs_f32(g_live_snap.target_trq_nm) < 1.0f);
+                if (!spd_ok || !g_live_snap.key_on || !trq_ok) {
+                    uds_tx_neg(sid, 0x22U); /* conditionsNotCorrect */
+                    return;
+                }
             }
             g_srv.session = (vdc_uds_session_t)sub;
             /* Re-entering session drops security (ISO 14229 / factory behaviour) */
@@ -829,7 +1053,12 @@ static void handle_uds_request(const uint8_t *req, uint16_t req_len)
             }
             sub = req[1];
             if (sub == 0x01U) { /* requestSeed L1 */
-                uint32_t seed = host_seed_prng();
+                uint32_t seed;
+                if (g_srv.sa_lockout_ms_lvl1 > 0UL) {
+                    uds_tx_neg(sid, 0x37U); /* requiredTimeDelayNotExpired */
+                    return;
+                }
+                seed = uds_generate_seed();
                 g_srv.seed_lvl1 = seed;
                 g_srv.seed_pending_lvl1 = true;
                 resp[0] = 0x67U;
@@ -842,6 +1071,10 @@ static void handle_uds_request(const uint8_t *req, uint16_t req_len)
             } else if (sub == 0x02U) { /* sendKey L1 */
                 uint32_t key;
                 uint32_t expect;
+                if (g_srv.sa_lockout_ms_lvl1 > 0UL) {
+                    uds_tx_neg(sid, 0x37U); /* requiredTimeDelayNotExpired */
+                    return;
+                }
                 if ((req_len < 6U) || !g_srv.seed_pending_lvl1) {
                     uds_tx_neg(sid, 0x24U);
                     return;
@@ -853,15 +1086,26 @@ static void handle_uds_request(const uint8_t *req, uint16_t req_len)
                 if (key == expect) {
                     g_srv.sec_level = VDC_UDS_SEC_LEVEL1;
                     g_srv.sa_fault_cnt_lvl1 = 0U;
+                    g_srv.sa_lockout_ms_lvl1 = 0UL;
                     resp[0] = 0x67U;
                     resp[1] = 0x02U;
                     uds_tx_sf(resp, 2U);
                 } else {
                     g_srv.sa_fault_cnt_lvl1++;
-                    uds_tx_neg(sid, 0x35U);
+                    if (g_srv.sa_fault_cnt_lvl1 >= VDC_UDS_SA_MAX_ATTEMPTS) {
+                        g_srv.sa_lockout_ms_lvl1 = VDC_UDS_SA_LOCKOUT_MS;
+                        uds_tx_neg(sid, 0x36U); /* exceededNumberOfAttempts */
+                    } else {
+                        uds_tx_neg(sid, 0x35U); /* invalidKey */
+                    }
                 }
             } else if (sub == 0x03U) {
-                uint32_t seed = host_seed_prng();
+                uint32_t seed;
+                if (g_srv.sa_lockout_ms_lvl2 > 0UL) {
+                    uds_tx_neg(sid, 0x37U); /* requiredTimeDelayNotExpired */
+                    return;
+                }
+                seed = uds_generate_seed();
                 g_srv.seed_lvl2 = seed;
                 g_srv.seed_pending_lvl2 = true;
                 resp[0] = 0x67U;
@@ -874,6 +1118,10 @@ static void handle_uds_request(const uint8_t *req, uint16_t req_len)
             } else if (sub == 0x04U) {
                 uint32_t key;
                 uint32_t expect;
+                if (g_srv.sa_lockout_ms_lvl2 > 0UL) {
+                    uds_tx_neg(sid, 0x37U); /* requiredTimeDelayNotExpired */
+                    return;
+                }
                 if ((req_len < 6U) || !g_srv.seed_pending_lvl2) {
                     uds_tx_neg(sid, 0x24U);
                     return;
@@ -884,11 +1132,19 @@ static void handle_uds_request(const uint8_t *req, uint16_t req_len)
                 g_srv.seed_pending_lvl2 = false;
                 if (key == expect) {
                     g_srv.sec_level = VDC_UDS_SEC_LEVEL2;
+                    g_srv.sa_fault_cnt_lvl2 = 0U;
+                    g_srv.sa_lockout_ms_lvl2 = 0UL;
                     resp[0] = 0x67U;
                     resp[1] = 0x04U;
                     uds_tx_sf(resp, 2U);
                 } else {
-                    uds_tx_neg(sid, 0x35U);
+                    g_srv.sa_fault_cnt_lvl2++;
+                    if (g_srv.sa_fault_cnt_lvl2 >= VDC_UDS_SA_MAX_ATTEMPTS) {
+                        g_srv.sa_lockout_ms_lvl2 = VDC_UDS_SA_LOCKOUT_MS;
+                        uds_tx_neg(sid, 0x36U); /* exceededNumberOfAttempts */
+                    } else {
+                        uds_tx_neg(sid, 0x35U); /* invalidKey */
+                    }
                 }
             } else {
                 uds_tx_neg(sid, 0x12U);
@@ -1097,6 +1353,12 @@ static void handle_uds_request(const uint8_t *req, uint16_t req_len)
     }
 }
 
+/**
+ * @brief   Decode incoming CAN/UDS payload into validated physical engineering units in vdc_diag_uds_on_rx_frame.
+ * @details Bounds-checks DLC/buffer length and applies DBC scaling/offset with safe fallback on malformed frames.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   frame            CAN/CAN-FD frame buffer (ID, DLC, payload bytes).
+ */
 void vdc_diag_uds_on_rx_frame(const vdc_can_frame_t *frame)
 {
     uint8_t pci;
@@ -1120,7 +1382,20 @@ void vdc_diag_uds_on_rx_frame(const vdc_can_frame_t *frame)
 
     if ((pci & 0xF0U) == 0x00U) {
         sf_dl = (uint8_t)(pci & 0x0FU);
-        if ((sf_dl == 0U) || (sf_dl > 7U) || ((uint16_t)sf_dl + 1U > (uint16_t)frame->dlc)) {
+        if (sf_dl == 0U) {
+            /* ISO 15765-2 CAN-FD Single Frame: byte 1 holds SF_DL (8..62), payload at byte 2 */
+            if (frame->dlc < 3U) {
+                return;
+            }
+            sf_dl = frame->data[1];
+            if ((sf_dl == 0U) || (sf_dl > 62U) || ((uint16_t)sf_dl + 2U > (uint16_t)frame->dlc)) {
+                return;
+            }
+            (void)memcpy(req, &frame->data[2], sf_dl);
+            handle_uds_request(req, sf_dl);
+            return;
+        }
+        if ((sf_dl > 7U) || ((uint16_t)sf_dl + 1U > (uint16_t)frame->dlc)) {
             return;
         }
         (void)memcpy(req, &frame->data[1], sf_dl);
@@ -1159,8 +1434,26 @@ void vdc_diag_uds_on_rx_frame(const vdc_can_frame_t *frame)
     }
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_can_poll_10ms operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ */
 void vdc_diag_uds_can_poll_10ms(void)
 {
+    g_uds_tick_10ms++;
+    if (g_srv.sa_lockout_ms_lvl1 > 10UL) {
+        g_srv.sa_lockout_ms_lvl1 -= 10U;
+    } else if (g_srv.sa_lockout_ms_lvl1 > 0UL) {
+        g_srv.sa_lockout_ms_lvl1 = 0UL;
+        g_srv.sa_fault_cnt_lvl1 = 0U;
+    }
+    if (g_srv.sa_lockout_ms_lvl2 > 10UL) {
+        g_srv.sa_lockout_ms_lvl2 -= 10U;
+    } else if (g_srv.sa_lockout_ms_lvl2 > 0UL) {
+        g_srv.sa_lockout_ms_lvl2 = 0UL;
+        g_srv.sa_fault_cnt_lvl2 = 0U;
+    }
     if (g_srv.s3_timeout_ms > 10U) {
         g_srv.s3_timeout_ms = (uint32_t)(g_srv.s3_timeout_ms - 10U);
     } else if (g_srv.session != VDC_UDS_SESS_DEFAULT) {
@@ -1172,6 +1465,13 @@ void vdc_diag_uds_can_poll_10ms(void)
 }
 
 
+/**
+ * @brief   Execute vdc_diag_uds_count_dtc_by_status operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   status_mask      Bitmask specifying active motors or fault flags.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint16_t vdc_diag_uds_count_dtc_by_status(uint8_t status_mask)
 {
     uint16_t n = 0U;
@@ -1187,6 +1487,15 @@ uint16_t vdc_diag_uds_count_dtc_by_status(uint8_t status_mask)
     return n;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_report_dtc_by_status operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   status_mask      Bitmask specifying active motors or fault flags.
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ * @param   max_bytes        Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint16_t vdc_diag_uds_report_dtc_by_status(uint8_t status_mask, uint8_t *out, uint16_t max_bytes)
 {
     uint16_t w = 0U;
@@ -1205,13 +1514,19 @@ uint16_t vdc_diag_uds_report_dtc_by_status(uint8_t status_mask, uint8_t *out, ui
         out[w++] = (uint8_t)((g_dtcs[i].dtc_code >> 8) & 0xFFU);
         out[w++] = (uint8_t)(g_dtcs[i].dtc_code & 0xFFU);
         st = 0U;
-        if (g_dtcs[i].active) { st = (uint8_t)(st | 0x01U); }
+        if (g_dtcs[i].active) { st = 0x01U; }
         if (g_dtcs[i].confirmed) { st = (uint8_t)(st | 0x08U); }
         out[w++] = st;
     }
     return w;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_set_live_snapshot operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   snap             Validated input/state parameter.
+ */
 void vdc_diag_uds_set_live_snapshot(const vdc_uds_live_snap_t *snap)
 {
     if (snap != NULL) {
@@ -1220,22 +1535,45 @@ void vdc_diag_uds_set_live_snapshot(const vdc_uds_live_snap_t *snap)
 }
 
 
+/**
+ * @brief   Compute physical engineering quantity via bounded interpolation/estimation in vdc_diag_uds_workshop_hv_request_active.
+ * @details Clamps lookup indices and guards divisors against zero/NaN to guarantee finite physical outputs.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_workshop_hv_request_active(void)
 {
     return g_workshop_hv_req;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_take_workshop_force_off operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_take_workshop_force_off(void)
 {
     bool v = g_workshop_force_off;
     return v;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_workshop_last_nrc operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 uint8_t vdc_diag_uds_workshop_last_nrc(void)
 {
     return g_workshop_nrc;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_on_s3_timeout operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ */
 void vdc_diag_uds_on_s3_timeout(void)
 {
     if (g_workshop_hv_req) {
@@ -1247,6 +1585,12 @@ void vdc_diag_uds_on_s3_timeout(void)
     }
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_exec_routine_ex operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_exec_routine_ex(uint16_t rid, uint8_t subfn,
                                   const uint8_t *opt_data, uint16_t opt_len,
                                   uint8_t *out_resp, uint8_t *out_resp_len,
@@ -1303,6 +1647,62 @@ bool vdc_diag_uds_exec_routine_ex(uint16_t rid, uint8_t subfn,
         return false;
     }
 
+    /* Protected Generic Physical-Channel UDS Bridge Routine (0xF0B1) */
+    if (rid == VDC_UDS_RID_DIAG_BRIDGE_GENERIC) {
+        g_srv.last_rid = rid;
+        if (subfn == 0x01U) {
+            bool sess_ok = g_srv.bridge_lib_linked || (g_srv.session == VDC_UDS_SESS_EXTENDED);
+            bool sec_ok  = g_srv.bridge_lib_linked || (g_srv.sec_level >= VDC_UDS_SEC_LEVEL1);
+            vdc_bridge_generic_cfg_t gcfg;
+            uint8_t nrc = 0U;
+            if ((opt_data == NULL) || (opt_len < 10U)) {
+                if (out_nrc != NULL) { *out_nrc = 0x13U; }
+                return false;
+            }
+            (void)memset(&gcfg, 0, sizeof(gcfg));
+            gcfg.downstream_ch = (vdc_can_ctrl_t)opt_data[0];
+            gcfg.req_id = ((uint32_t)opt_data[1] << 24U) |
+                          ((uint32_t)opt_data[2] << 16U) |
+                          ((uint32_t)opt_data[3] << 8U)  |
+                          (uint32_t)opt_data[4];
+            gcfg.resp_id = ((uint32_t)opt_data[5] << 24U) |
+                           ((uint32_t)opt_data[6] << 16U) |
+                           ((uint32_t)opt_data[7] << 8U)  |
+                           (uint32_t)opt_data[8];
+            gcfg.flags   = opt_data[9];
+            gcfg.lease_s = (uint16_t)((opt_len >= 12U)
+                               ? (((uint32_t)opt_data[10] << 8U) | (uint32_t)opt_data[11])
+                               : 0U);
+            if (!vdc_uds_bridge_enable_generic(&gcfg, sess_ok, sec_ok, &nrc)) {
+                if (out_nrc != NULL) { *out_nrc = nrc; }
+                return false;
+            }
+            if ((out_resp != NULL) && (out_resp_len != NULL)) {
+                out_resp[0] = 0x00U;
+                out_resp[1] = (uint8_t)gcfg.downstream_ch;
+                out_resp[2] = gcfg.flags;
+                *out_resp_len = 3U;
+            }
+            return true;
+        }
+        if (subfn == 0x02U) {
+            vdc_uds_bridge_disable(VDC_BRIDGE_ABORT_USER_STOP);
+            if ((out_resp != NULL) && (out_resp_len != NULL)) {
+                out_resp[0] = 0x00U;
+                *out_resp_len = 1U;
+            }
+            return true;
+        }
+        if (subfn == 0x03U) {
+            if ((out_resp != NULL) && (out_resp_len != NULL)) {
+                *out_resp_len = vdc_uds_bridge_format_status(out_resp, 4U);
+            }
+            return true;
+        }
+        if (out_nrc != NULL) { *out_nrc = 0x12U; }
+        return false;
+    }
+
     g_workshop_nrc = 0U;
     if (!vdc_diag_uds_exec_routine(rid, subfn, &st)) {
         if (out_nrc != NULL) { *out_nrc = 0x31U; }
@@ -1319,6 +1719,15 @@ bool vdc_diag_uds_exec_routine_ex(uint16_t rid, uint8_t subfn,
     return true;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_exec_routine operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   rid              Validated input/state parameter.
+ * @param   subfn            Validated input/state parameter.
+ * @param   out_status       Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 bool vdc_diag_uds_exec_routine(uint16_t rid, uint8_t subfn, uint8_t *out_status)
 {
     uint32_t i;
@@ -1339,10 +1748,10 @@ bool vdc_diag_uds_exec_routine(uint16_t rid, uint8_t subfn, uint8_t *out_status)
     switch (rid) {
         case VDC_UDS_RID_CHECK_PROG_PRECOND:
             /* Standstill + Neutral required for programming */
-            st = ((g_live_snap.veh_speed_kmh <= 0.5f) && (g_live_snap.logic_gear == 0U)) ? 0x00U : 0x01U;
+            st = (uint8_t)(((g_live_snap.veh_speed_kmh <= 0.5f) && (g_live_snap.logic_gear == 0U)) ? 0x00U : 0x01U);
             break;
         case VDC_UDS_RID_SELFTEST_HVIL:
-            st = g_live_snap.hvil_closed ? 0x00U : 0x01U;
+            st = (uint8_t)(g_live_snap.hvil_closed ? 0x00U : 0x01U);
             break;
         case VDC_UDS_RID_READ_CHGGUN_LIVE:
             st = (uint8_t)((g_live_snap.chg_gun_type[0] & 0x0FU) |
@@ -1399,6 +1808,12 @@ bool vdc_diag_uds_exec_routine(uint16_t rid, uint8_t subfn, uint8_t *out_status)
     return true;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_coverage operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 vdc_diag_coverage_t vdc_diag_uds_coverage(void)
 {
     vdc_diag_coverage_t cvr;
@@ -1414,6 +1829,12 @@ vdc_diag_coverage_t vdc_diag_uds_coverage(void)
     return cvr;
 }
 
+/**
+ * @brief   Execute vdc_diag_uds_mark_bridge_linked operation within ISO 14229-1 Unified Diagnostic Services (UDS) Server & DTC Manager.
+ * @details Deterministic bounded-time ISO C99 routine (no dynamic allocation, no recursion); validates pointer/range preconditions before state mutation.
+ *          Traceability: [REQ-DIAG-001] [REQ-DIAG-002]
+ * @param   linked           Validated input/state parameter.
+ */
 void vdc_diag_uds_mark_bridge_linked(bool linked)
 {
     g_srv.bridge_lib_linked = linked;

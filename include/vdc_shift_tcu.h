@@ -21,7 +21,7 @@
 #define VDC_SHIFT_READY_DROP_SPEED_KMH (2.0f)
 #define VDC_SHIFT_REQ_HOLD_MS          (200U)
 /* Gen 2 shift speeds aligned to Gen 1 normal-mode calibration (Gen 1 source
- * legacy_simulink_vdc_cn.c lines 3587 and 3590):
+ * WH11_12_15_VDC_V1_1_03L_GLB_BW.c lines 3587 and 3590):
  *   C_SC_VehShfSpd_T1to2_Norm = 12 km/h, C_SC_VehShfSpd_T2to1_Norm = 5 km/h.
  * Gen 1 slope-mode values (T1to2_Slope = 25, T2to1_Slope = 8, lines 3588/3591) are
  * wired into calc_slope_shift_speeds() via grade_est_pct (pending vehicle calibration). */

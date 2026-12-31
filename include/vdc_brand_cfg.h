@@ -4,13 +4,13 @@
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
  *
- * Factory evidence (legacy_simulink_vdc_cn.c / legacy_simulink_vdc_alt.c):
+ * Factory evidence (WH11_12_15_VDC_V1_1_03L_GLB_BW.c / V02_50_03L_HD_BW.c):
  * - Brand is selected by calibration words, NOT by inventing CAN fingerprints.
- * - C_FD_VehCfg_MCUType_enum: 0 -> VendorB_Legacy cutoff 78 C; nonzero -> VendorA_Std cutoff 95 C
+ * - C_FD_VehCfg_MCUType_enum: 0 -> Esprin_legacyHD cutoff 78 C; nonzero -> Grebo_GLB cutoff 95 C
  *   (GLB.c L123214-L123218). Factory word is vehicle-level; Gen 2 extends to per-motor.
- * - VendorA_pump_pwm_Ctl: 0 VendorB temp-tier pump; 1 VendorA Ready-override pump (GLB.c L75439-L75482).
- * - VehConfig_BatType_eunm / VehConfig_BrakeType_enum differ across VendorA vs VendorB archives.
- * - CDCU/BDCU/EBS/TCU/TGW: no brand-variant CAN layout found between VendorA and VendorB builds.
+ * - GeLeBo_pump_pwm_Ctl: 0 Esprin temp-tier pump; 1 Grebo Ready-override pump (GLB.c L75439-L75482).
+ * - VehConfig_BatType_eunm / VehConfig_ZFType_eunm differ across Grebo vs Esprin archives.
+ * - CDCU/BDCU/EBS/TCU/TGW: no brand-variant CAN layout found between Grebo and Esprin builds.
  * - 0x18042774: data[0]=SW ver, data[1]=HW ver, data[2]=CoolingWaterTemp (GLB.c L32915-L32929).
  *
  * Adaptivity vs robustness (Wen Han 2026-12-29): both required; on conflict, robustness/safety wins.
@@ -25,8 +25,8 @@
 #define VDC_MCU_COUNT (4U)
 #endif
 
-#define VDC_FACTORY_MCU_TYPE_VENDOR_B (0U)
-#define VDC_FACTORY_MCU_TYPE_VENDOR_A  (1U)
+#define VDC_FACTORY_MCU_TYPE_ESPRIN (0U)
+#define VDC_FACTORY_MCU_TYPE_GREBO  (1U)
 
 #define VDC_MCU_CAN_LAYOUT_FACTORY_COMMON (0U)
 #define VDC_MCU_CAN_LAYOUT_UNKNOWN        (255U)
@@ -69,7 +69,7 @@ typedef struct {
     vdc_brand_id_src_t id_source;
     uint8_t            can_layout_id;
     bool               identity_valid;
-    bool               vendor_a_pump_pwm_ctl;
+    bool               gelebo_pump_pwm_ctl;
     float              overtemp_cutoff_c;
     const char        *name;
     bool               confirmed_safe;     /* last confirmed safe brand locked */
@@ -78,7 +78,7 @@ typedef struct {
 
 typedef struct {
     uint8_t bat_type_enum;
-    uint8_t brake_type_enum;
+    uint8_t zf_type_enum;
     uint8_t cdcu_layout_id;
     uint8_t bdcu_layout_id;
     uint8_t bms_layout_id;
@@ -106,7 +106,7 @@ void vdc_brand_cfg_apply_factory_mcu_type_enum(vdc_brand_cfg_t *cfg, uint8_t mcu
 
 void vdc_brand_cfg_set_peer(vdc_brand_cfg_t *cfg,
                             uint8_t bat_type_enum,
-                            uint8_t brake_type_enum);
+                            uint8_t zf_type_enum);
 
 void vdc_brand_cfg_refresh_status(vdc_brand_cfg_t *cfg);
 

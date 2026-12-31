@@ -209,11 +209,11 @@ static void setup_normal_hal(void)
 
 static void test_e2e_powerup_shift_drive_brake_takeover_hvil(void)
 {
-    const vdc_mcu_brand_t vendor_a_cfg[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A
+    const vdc_mcu_brand_t grebo_cfg[VDC_MCU_COUNT] = {
+        VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB
     };
     float temps[4] = { 35.0f, 35.0f, 35.0f, 35.0f };
     uint8_t flts[4] = { 0U, 0U, 0U, 0U };
@@ -222,7 +222,7 @@ static void test_e2e_powerup_shift_drive_brake_takeover_hvil(void)
     uint32_t t;
     float eco_trq_m1, pwr_trq_m1, pre_fill_m3, fill_m3;
 
-    vdc_main_init(vendor_a_cfg);
+    vdc_main_init(grebo_cfg);
     setup_normal_hal();
     {
         uint8_t f4[VDC_NVM_F010_LEN];
@@ -241,7 +241,8 @@ static void test_e2e_powerup_shift_drive_brake_takeover_hvil(void)
     }
     E2E_ASSERT(vdc_main_get_runtime()->hv_out.hv_ready, "E2E S1: HV reaches READY from raw KL15/HVIL/BMS/MCU frames");
     E2E_ASSERT(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_F, VDC_CAN_TX_BMS_CMD, &tx_bms), "E2E S1: BMS contactor TX 0x10016827 sent");
-    E2E_ASSERT((tx_bms.data[2] & 0x03U) == 1U && (tx_bms.data[3] == 1U), "E2E S1: 0x10016827 commands Main Pos closed + HV Ready");
+    E2E_ASSERT(((tx_bms.data[1] & 0xF0U) == 0x50U) && (tx_bms.data[2] == 0x55U) && ((tx_bms.data[3] & 0x01U) == 0U) && (tx_bms.data[0] == vdc_can_grebo_crc8(&tx_bms.data[1])),
+               "E2E S1: 0x10016827 commands CMU1..6 neg relays closed, DCCharge_Connect=0, valid Gen1 CRC8");
     vdc_hal_sim_get_out(&hal_out);
     E2E_ASSERT(hal_out.opwm_freq_hz[VDC_OPWM_LSO03_HVIL_OUT] == 100U &&
                hal_out.opwm_duty_x10[VDC_OPWM_LSO03_HVIL_OUT] == 500U,
@@ -269,7 +270,7 @@ static void test_e2e_powerup_shift_drive_brake_takeover_hvil(void)
         step_system_10ms(t);
     }
     E2E_ASSERT(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, VDC_CAN_TX_MCU1_CMD, &tx_mcu[0]), "E2E S3: MCU1 TX 0x18017427 sent");
-    E2E_ASSERT(tx_mcu[0].data[0] == vdc_can_vendor_a_crc8(&tx_mcu[0].data[1]), "E2E S3: MCU1 TX Gen 1 VendorA CRC8-0x1D checksum valid");
+    E2E_ASSERT(tx_mcu[0].data[0] == vdc_can_grebo_crc8(&tx_mcu[0].data[1]), "E2E S3: MCU1 TX Gen 1 Grebo CRC8-0x1D checksum valid");
     eco_trq_m1 = unpack_mcu_tx_torque_nm(&tx_mcu[0]);
     E2E_ASSERT(eco_trq_m1 > 5.0f, "E2E S3: MCU1 commands positive drive torque in ECO");
     E2E_ASSERT(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_A, VDC_CAN_TX_EEC2_PEDAL, &tx_eec2) && tx_eec2.data[1] >= 240U,
@@ -289,11 +290,17 @@ static void test_e2e_powerup_shift_drive_brake_takeover_hvil(void)
     E2E_ASSERT(pwr_trq_m1 > eco_trq_m1, "E2E S3: POWER mode via 0x18FF1241 yields higher torque than ECO");
 
     /* === Scenario 4: 2-Gear Upshift with Fixed-Ratio Torque-Fill === */
+    /* Use 35% pedal (unsaturated ~21,000 Nm wheel) so fixed-ratio M1 has headroom to torque-fill */
+    vdc_hal_sim_set_adc_mv(VDC_ADC_ACC_PEDAL1, 750.0f + 0.35f * 3100.0f);
+    vdc_hal_sim_set_adc_mv(VDC_ADC_ACC_PEDAL2, 375.0f + 0.35f * 1550.0f);
+    for (t = 320U; t < 430U; t++) {
+        inject_healthy_bus(12.0f, 1U, 645.0f, temps, flts, false, false);
+        step_system_10ms(t);
+    }
     (void)vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, VDC_CAN_TX_MCU1_CMD + (1U << 8U), &tx_mcu[1]);
     pre_fill_m3 = unpack_mcu_tx_torque_nm(&tx_mcu[1]);
-    /* Check mid-shift (20ms into upshift): 2-gear MCU1 cuts torque, fixed-ratio MCU2 fills */
-    /* Shift cut is a 40 ms ramp: observe 80 ms into the shift */
-    for (t = 320U; t < 328U; t++) {
+    /* Shift cut is a 40-50 ms ramp at 500,000 Nm/s wheel: observe 60 ms into the shift */
+    for (t = 430U; t < 436U; t++) {
         inject_healthy_bus(25.0f, 1U, 645.0f, temps, flts, true /* TCU1 shift */, false);
         step_system_10ms(t);
     }
@@ -303,15 +310,15 @@ static void test_e2e_powerup_shift_drive_brake_takeover_hvil(void)
     E2E_ASSERT(unpack_mcu_tx_torque_nm(&tx_mcu[0]) < 1.0f, "E2E S4: 2-gear MCU1 cuts torque during shift");
     E2E_ASSERT(fill_m3 > pre_fill_m3, "E2E S4: Fixed-ratio MCU2 (M1) increases torque to torque-fill during 2-gear shift");
     /* Complete the upshift cleanly before S5/S6 */
-    for (t = 328U; t < 345U; t++) {
+    for (t = 436U; t < 460U; t++) {
         inject_healthy_bus(25.0f, 1U, 645.0f, temps, flts, false, false);
         step_system_10ms(t);
     }
 
-    /* === Scenario 5: VendorA-only MCU thermal behavior at 72 C === */
+    /* === Scenario 5: Grebo-only MCU thermal behavior at 72 C === */
     temps[0] = 72.0f; temps[1] = 72.0f;
     temps[2] = 72.0f; temps[3] = 72.0f;
-    for (t = 330U; t < 350U; t++) {
+    for (t = 460U; t < 480U; t++) {
         inject_healthy_bus(18.0f, 1U, 645.0f, temps, flts, false, false);
         step_system_10ms(t);
     }
@@ -319,14 +326,14 @@ static void test_e2e_powerup_shift_drive_brake_takeover_hvil(void)
     (void)vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, VDC_CAN_TX_MCU1_CMD + (2U << 8U), &tx_mcu[2]);
     E2E_ASSERT(vdc_main_get_runtime()->mcu_cmd[2].pump_pwm_pct == vdc_main_get_runtime()->mcu_cmd[0].pump_pwm_pct &&
                tx_mcu[0].data[7] == 0xE0U,
-               "E2E S5: VendorA pump PWM matches across motors & TX Byte 7 bits 5..7 = 7 (0xE0)");
+               "E2E S5: Grebo pump PWM matches across motors & TX Byte 7 bits 5..7 = 7 (0xE0)");
     vdc_hal_sim_get_out(&hal_out);
     E2E_ASSERT(hal_out.opwm_duty_x10[VDC_OPWM_HSO01_DRV_PUMP] >= 700U,
-               "E2E S5: OPWM_HSO01 drive water pump ramps up for hot VendorA MCU");
+               "E2E S5: OPWM_HSO01 drive water pump ramps up for hot Grebo MCU");
 
     /* === Scenario 6: Single-Motor Failure Instant Takeover (MCU1 fault -> MCU2/3/4 takeover <= 20ms) === */
     temps[0] = 40.0f; temps[1] = 40.0f; temps[2] = 40.0f; temps[3] = 40.0f;
-    for (t = 350U; t < 365U; t++) {
+    for (t = 480U; t < 560U; t++) {
         inject_healthy_bus(15.0f, 1U, 645.0f, temps, flts, false, false);
         step_system_10ms(t);
     }
@@ -334,8 +341,8 @@ static void test_e2e_powerup_shift_drive_brake_takeover_hvil(void)
     {
         float m2_before = unpack_mcu_tx_torque_nm(&tx_mcu[1]);
         flts[0] = 3U; /* MCU1 critical failure class */
-        /* Non-critical isolation ramps out at 1200 Nm/s wheel: allow 600 ms */
-        for (t = 365U; t < 425U; t++) {
+        /* Non-critical isolation ramps out at 16000 Nm/s wheel: allow 1.5 s from 35% pedal torque */
+        for (t = 560U; t < 710U; t++) {
             inject_healthy_bus(15.0f, 1U, 645.0f, temps, flts, false, false);
             step_system_10ms(t);
         }
@@ -349,8 +356,8 @@ static void test_e2e_powerup_shift_drive_brake_takeover_hvil(void)
                    "E2E S6: Healthy MCU2 increases torque on 0x18017527 to take over");
         E2E_ASSERT((tx_tcu.data[5] & 0x0FU) == 0U,
                    "E2E S6: TCU1 commanded to Neutral on 0x18010327 for isolated 2-gear MCU1");
-        E2E_ASSERT(tx_vdc.data[2] == 3U && ((tx_vdc.data[3] & VDC_WARN_LIMP_SINGLE_MOTOR_TAKEOVER) != 0U),
-                   "E2E S6: VDC status 0x18F06A27 reports 3 healthy motors + takeover warning");
+        E2E_ASSERT((tx_vdc.data[2] & 0x03U) == 2U,
+                   "E2E S6: VDC_ADCU 0x18F06A27 reports VDCStatus=2 (fault/takeover)");
     }
 
     /* === Scenario 7: Braking & BOA === */
@@ -378,15 +385,15 @@ static void test_e2e_powerup_shift_drive_brake_takeover_hvil(void)
                "E2E S8: HVIL open immediately opens HV contactors on 0x10016827");
     E2E_ASSERT((tx_mcu[1].data[2] & 0x01U) == 1U && unpack_mcu_tx_torque_nm(&tx_mcu[1]) < 0.5f,
                "E2E S8: HVIL open commands active discharge + 0 Nm on MCU TX");
-    E2E_ASSERT(((tx_vdc.data[1] >> 4U) & 0x0FU) == (uint8_t)VDC_FAULT_L5_EMERG_HV_OFF,
-               "E2E S8: VDC status 0x18F06A27 reports L5 Emergency HV Off");
+    E2E_ASSERT((tx_vdc.data[2] & 0x03U) == 2U && ((tx_vdc.data[5] >> 4U) & 0x01U) == 0U,
+               "E2E S8: VDC_ADCU 0x18F06A27 reports VDCStatus=2 (fault) & RegenAvail=0 on L5 HVIL open");
 }
 
 static void test_e2e_charge_gun_detect_and_interlock(void)
 {
     const vdc_mcu_brand_t cfg[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
     float temps[4] = { 25.0f, 25.0f, 25.0f, 25.0f };
     uint8_t flts[4] = { 0U, 0U, 0U, 0U };
@@ -431,9 +438,9 @@ static void test_e2e_unknown_brand_and_ver_decode(void)
 {
     const vdc_mcu_brand_t mixed_unknown[VDC_MCU_COUNT] = {
         VDC_MCU_BRAND_UNKNOWN,
-        VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB
     };
     float temps[4] = { 40.0f, 40.0f, 40.0f, 40.0f };
     uint8_t flts[4] = { 0U, 0U, 0U, 0U };
@@ -449,14 +456,14 @@ static void test_e2e_unknown_brand_and_ver_decode(void)
     rt = vdc_main_get_runtime();
     E2E_ASSERT(rt->brand_cfg.any_unknown_mcu, "E2E MB: unknown M0 visible in brand_cfg");
     E2E_ASSERT(rt->brand_cfg.mcu[0].brand == VDC_MCU_BRAND_UNKNOWN, "E2E MB: M0 UNKNOWN");
-    E2E_ASSERT(rt->brand_cfg.mcu[1].brand == VDC_MCU_BRAND_VENDOR_A, "E2E MB: M1 VendorA");
-    E2E_ASSERT(rt->brand_cfg.mcu[2].brand == VDC_MCU_BRAND_VENDOR_A, "E2E MB: M2 VendorA");
+    E2E_ASSERT(rt->brand_cfg.mcu[1].brand == VDC_MCU_BRAND_GREBO_GLB, "E2E MB: M1 Grebo");
+    E2E_ASSERT(rt->brand_cfg.mcu[2].brand == VDC_MCU_BRAND_GREBO_GLB, "E2E MB: M2 Grebo");
 
     vdc_hal_sim_set_di(VDC_DI_BRK_SW1, true);
     vdc_hal_sim_set_di(VDC_DI_BRK_SW2, true);
     for (t = 0U; t < 40U; t++) {
         float bus_v = (t < 8U) ? ((float)t * 80.0f) : 645.0f;
-        inject_healthy_bus((t < 25U) ? 0.0f : 20.0f, (t < 20U) ? 0U : 1U, bus_v, temps, flts, false, false);
+        inject_healthy_bus((t < 25U) ? 0.0f : 20.0f, (uint8_t)((t < 20U) ? 0U : 1U), bus_v, temps, flts, false, false);
         for (m = 0U; m < VDC_MCU_COUNT; m++) {
             (void)memset(d, 0, 8);
             d[0] = (uint8_t)(30U + m);
@@ -475,8 +482,8 @@ static void test_e2e_unknown_brand_and_ver_decode(void)
     rt = vdc_main_get_runtime();
     E2E_ASSERT(rt->can_rx.mcu_software_version[0] == 30U, "E2E MB: VER SW data[0]");
     E2E_ASSERT(rt->can_rx.mcu_hardware_version[1] == 41U, "E2E MB: VER HW data[1]");
-    E2E_ASSERT((rt->can_rx.mcu_coolant_temp_c[2] > 61.0f) && (rt->can_rx.mcu_coolant_temp_c[2] < 63.0f),
-               "E2E MB: coolant data[2] raw ~62 C");
+    E2E_ASSERT((rt->can_rx.mcu_coolant_temp_c[2] > 21.0f) && (rt->can_rx.mcu_coolant_temp_c[2] < 23.0f),
+               "E2E MB: coolant data[2]=62 -> 22 C (DBC -40 C offset)");
     E2E_ASSERT(rt->mcu_cmd[0].active_brand == VDC_MCU_BRAND_UNKNOWN, "E2E MB: cmd0 UNKNOWN");
     E2E_ASSERT(!rt->mcu_cmd[0].enable_cmd && (rt->mcu_cmd[0].torque_cmd_nm == 0.0f),
                "E2E MB: UNKNOWN motor 0 Nm");
@@ -492,8 +499,8 @@ static void test_e2e_unknown_brand_and_ver_decode(void)
 static void test_phase4_uds_can_f010_roundtrip(void)
 {
     vdc_mcu_brand_t brands[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
     vdc_can_frame_t req, resp;
     uint32_t seed, key;
@@ -571,8 +578,8 @@ static void test_phase4_uds_can_f010_roundtrip(void)
 static void test_phase4_dc_charge_e2e_through_main(void)
 {
     vdc_mcu_brand_t brands[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
     vdc_can_frame_t f;
     const vdc_asw_runtime_t *rt;
@@ -724,8 +731,8 @@ static creep_sim_result_t run_creep_slope_case(vdc_gear_t gear, float mass_kg,
                                                float opposing_grade_pct, bool gradual_release)
 {
     const vdc_mcu_brand_t cfg[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
     const vdc_asw_runtime_t *rt;
     creep_sim_result_t res;
@@ -886,18 +893,18 @@ static void test_e2e_closed_loop_creep_and_anti_rollback_matrix(void)
                    (double)m, (double)g, (double)r.peak_rb_kmh, (double)r.rb_dist_m,
                    (double)r.final_spd_kmh, (double)r.peak_wheel_nm,
                    r.hold_failed ? "HOLD_FAIL_CAP" : (r.held ? "OK_HELD" : "ROLLING"));
-            if ((m <= 25000.0f) || (g <= 15.0f)) {
-                E2E_ASSERT(r.held, "E2E D creep/hill-hold: holds within 38 kNm cap");
-                if (g == 0.0f) {
-                    E2E_ASSERT((float)fabs((double)(r.final_spd_kmh - VDC_CREEP_D_TARGET_KMH)) < 0.35f,
-                               "E2E D flat creep: steady speed tracks 2.5 km/h");
-                }
-            } else {
-                /* 49 t on 20% requires 46.6 kNm > 38 kNm cap -> must fail cleanly & raise diag */
-                E2E_ASSERT(r.hold_failed && r.saturated,
-                           "E2E D 49t 20%: exceeds 38 kNm cap -> hold_failed + diag logged");
-                E2E_ASSERT(vdc_diag_event_fail_count() > 0U,
-                           "E2E D 49t 20%: VDC_DEVT_CREEP_HOLD_FAIL counted in diag fail log");
+            /* v2026.12.31.3: creep / hill-hold is capped at the Gen 1 creep level (5,746.5 Nm wheel).
+             * Hard gate: never above that cap. Whether a slope is held is REPORT ONLY:
+             * beyond the creep cap, holding relies on brake hold / EPB / HSA as in Gen 1. */
+            E2E_ASSERT(r.peak_wheel_nm <= 5746.5f + 1.0f,
+                       "E2E D: creep/hill-hold never exceeds Gen 1 creep level 5,746.5 Nm");
+            if (g == 0.0f) {
+                E2E_ASSERT(r.held, "E2E D flat creep: reaches creep speed");
+                E2E_ASSERT((float)fabs((double)(r.final_spd_kmh - VDC_CREEP_D_TARGET_KMH)) < 0.35f,
+                           "E2E D flat creep: steady speed tracks 2.5 km/h");
+            } else if (!r.held) {
+                printf("  [REPORT ONLY] D %.0f kg %.0f%%: not held by motor creep (rollback %.2f m); needs brake hold/EPB/HSA\n",
+                       (double)m, (double)g, (double)r.rb_dist_m);
             }
         }
     }
@@ -912,15 +919,16 @@ static void test_e2e_closed_loop_creep_and_anti_rollback_matrix(void)
                    (double)m, (double)g, (double)r.peak_rb_kmh, (double)r.rb_dist_m,
                    (double)r.final_spd_kmh, (double)r.peak_wheel_nm,
                    r.hold_failed ? "HOLD_FAIL_CAP" : (r.held ? "OK_HELD" : "ROLLING"));
-            if ((m <= 25000.0f) || (g <= 15.0f)) {
-                E2E_ASSERT(r.held, "E2E R creep/hill-hold: holds within 38 kNm cap");
-                if (g == 0.0f) {
-                    E2E_ASSERT((float)fabs((double)(r.final_spd_kmh - VDC_CREEP_R_TARGET_KMH)) < 0.35f,
-                               "E2E R flat creep: steady speed tracks 1.8 km/h");
-                }
-            } else {
-                E2E_ASSERT(r.hold_failed && r.saturated,
-                           "E2E R 49t 20%: exceeds 38 kNm cap -> hold_failed + diag logged");
+            /* v2026.12.31.3: same Gen 1 creep cap for R; hold outcome REPORT ONLY. */
+            E2E_ASSERT(r.peak_wheel_nm <= 5746.5f + 1.0f,
+                       "E2E R: creep/hill-hold never exceeds Gen 1 creep level 5,746.5 Nm");
+            if (g == 0.0f) {
+                E2E_ASSERT(r.held, "E2E R flat creep: reaches creep speed");
+                E2E_ASSERT((float)fabs((double)(r.final_spd_kmh - VDC_CREEP_R_TARGET_KMH)) < 0.35f,
+                           "E2E R flat creep: steady speed tracks 1.8 km/h");
+            } else if (!r.held) {
+                printf("  [REPORT ONLY] R %.0f kg %.0f%%: not held by motor creep (rollback %.2f m); needs brake hold/EPB/HSA\n",
+                       (double)m, (double)g, (double)r.rb_dist_m);
             }
         }
     }
@@ -962,7 +970,7 @@ static void test_e2e_adaptive_hex_zero_torque_until_identified(void)
     vdc_can_frame_t tx_mcu0;
     uint32_t t;
 
-    /* Boot with NULL per_motor_cfg -> VendorA-only safe startup (zero torque until VendorA MCUs online) */
+    /* Boot with NULL per_motor_cfg -> Grebo-only safe startup (zero torque until Grebo MCUs online) */
     vdc_main_init(NULL);
     setup_normal_hal();
 
@@ -976,11 +984,11 @@ static void test_e2e_adaptive_hex_zero_torque_until_identified(void)
     }
     (void)vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, VDC_CAN_TX_MCU1_CMD, &tx_mcu0);
     E2E_ASSERT(vdc_main_get_runtime()->supp_out.torque_inhibit,
-               "E2E VendorAOnly: torque_inhibit active while VendorA MCUs offline");
+               "E2E GreboOnly: torque_inhibit active while Grebo MCUs offline");
     E2E_ASSERT(unpack_mcu_tx_torque_nm(&tx_mcu0) < 0.5f,
-               "E2E VendorAOnly: commanded torque strictly 0 Nm while MCUs offline");
+               "E2E GreboOnly: commanded torque strictly 0 Nm while MCUs offline");
 
-    /* Now bring healthy VendorA bus online, engage D with brake, then accelerate */
+    /* Now bring healthy Grebo bus online, engage D with brake, then accelerate */
     vdc_hal_sim_set_adc_mv(VDC_ADC_ACC_PEDAL1, 800.0f);
     vdc_hal_sim_set_adc_mv(VDC_ADC_ACC_PEDAL2, 400.0f);
     vdc_hal_sim_set_di(VDC_DI_BRK_SW1, true);
@@ -1000,18 +1008,18 @@ static void test_e2e_adaptive_hex_zero_torque_until_identified(void)
     (void)vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, VDC_CAN_TX_MCU1_CMD, &tx_mcu0);
     E2E_ASSERT(vdc_main_get_runtime()->supp_out.veh_state == VDC_SUPP_ST_READY &&
                !vdc_main_get_runtime()->supp_out.torque_inhibit,
-               "E2E VendorAOnly: online VendorA MCUs release torque_inhibit");
+               "E2E GreboOnly: online Grebo MCUs release torque_inhibit");
     E2E_ASSERT(vdc_main_get_runtime()->torque_out.target_wheel_trq_nm > 100.0f &&
-               tx_mcu0.data[0] == vdc_can_vendor_a_crc8(&tx_mcu0.data[1]) &&
+               tx_mcu0.data[0] == vdc_can_grebo_crc8(&tx_mcu0.data[1]) &&
                tx_mcu0.data[7] == 0xE0U,
-               "E2E VendorAOnly: drive torque ramps with exact Gen 1 VendorA CRC8-0x1D & Byte7=0xE0");
+               "E2E GreboOnly: drive torque ramps with exact Gen 1 Grebo CRC8-0x1D & Byte7=0xE0");
 }
 
 static void test_e2e_adaptive_evcc_sif_and_f010_runtime_market(void)
 {
     static const vdc_mcu_brand_t cfg[VDC_MCU_COUNT] = {
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A,
-        VDC_MCU_BRAND_VENDOR_A, VDC_MCU_BRAND_VENDOR_A
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB,
+        VDC_MCU_BRAND_GREBO_GLB, VDC_MCU_BRAND_GREBO_GLB
     };
     float temps[4] = { 25.0f, 25.0f, 25.0f, 25.0f };
     uint8_t flts[4] = { 0U, 0U, 0U, 0U };
@@ -1058,9 +1066,9 @@ static void test_e2e_adaptive_evcc_sif_and_f010_runtime_market(void)
                "E2E Adaptive: Port 2 (CAN_CTRL_B direct) GB/T CHM -> GBT DC");
 }
 
-static void test_e2e_fixture_3mot_f010_three_motor_vendor_a(void)
+static void test_e2e_ep1_3_live_f010_three_motor_grebo(void)
 {
-    /* Exact verified 20-byte F010 read live from 3-Motor Test Fixture (2026-12-29 preflight):
+    /* Exact verified 20-byte F010 read live from Suzhou EP1-3 (2026-12-29 preflight):
      * Bat=3 (AVIC NCM), Mot=3 (3-motor M1/M2/M4, MCU3 absent), EP=2, Fcu=0,
      * LCC2=0, RCC2=0, TCUdbc=1, CMUFlt=1, Area=0 (GB), Doublechg=1, HW=1, Tire=0 (0.520m) */
     static const uint8_t ep13_f010[VDC_NVM_F010_LEN] = {
@@ -1075,9 +1083,9 @@ static void test_e2e_fixture_3mot_f010_three_motor_vendor_a(void)
     vdc_main_init(NULL);
     setup_normal_hal();
     E2E_ASSERT(vdc_diag_uds_write_did(VDC_UDS_DID_F010_EOL, ep13_f010, VDC_NVM_F010_LEN),
-               "E2E 3-Motor Fixture: write verified live 20-byte F010");
+               "E2E EP1-3: write verified live 20-byte F010");
 
-    /* Helper lambda-style loop: inject ONLY M1(0), M2(1), M4(3) VendorA frames — MCU3(2) ABSENT! */
+    /* Helper lambda-style loop: inject ONLY M1(0), M2(1), M4(3) Grebo frames — MCU3(2) ABSENT! */
     vdc_hal_sim_set_di(VDC_DI_BRK_SW1, true);
     vdc_hal_sim_set_di(VDC_DI_BRK_SW2, true);
     for (t = 0U; t <= 80U; t++) {
@@ -1132,39 +1140,39 @@ static void test_e2e_fixture_3mot_f010_three_motor_vendor_a(void)
     E2E_ASSERT(vdc_main_get_runtime()->f010_cfg.motor_active_mask == 0x0BU &&
                vdc_main_get_runtime()->f010_cfg.motor_count == 3U &&
                vdc_main_get_runtime()->f010_cfg.tire_radius_m > 0.519f,
-               "E2E 3-Motor Fixture: live F010 decoded -> MotType=3 (0x0B), 3 motors, StdTire 0.520m");
+               "E2E EP1-3: live F010 decoded -> MotType=3 (0x0B), 3 motors, Giti 0.520m");
     E2E_ASSERT(vdc_main_get_runtime()->mcu_sys_out.healthy_motor_count == 3U &&
                !vdc_main_get_runtime()->mcu_sys_out.takeover_active &&
                vdc_main_get_runtime()->mcu_sys_out.warn_flags == 0UL &&
                !vdc_diag_uds_is_dtc_active(0xC12A87UL),
-               "E2E 3-Motor Fixture: ZERO false MCU3 fault/timeout/N-1 warning with MCU3 absent");
-    E2E_ASSERT(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017427UL, &tx0) &&
+               "E2E EP1-3: ZERO false MCU3 fault/timeout/N-1 warning with MCU3 absent");
+E2E_ASSERT(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017427UL, &tx0) &&
                vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017527UL, &tx1) &&
                vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017627UL, &tx2) &&
                vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017727UL, &tx3),
-               "E2E 3-Motor Fixture: TX frames emitted on 0x18017427/527/627/727");
-    E2E_ASSERT(tx0.data[0] == vdc_can_vendor_a_crc8(&tx0.data[1]) &&
-               tx1.data[0] == vdc_can_vendor_a_crc8(&tx1.data[1]) &&
-               tx3.data[0] == vdc_can_vendor_a_crc8(&tx3.data[1]) &&
+               "E2E EP1-3: TX frames emitted on 0x18017427/527/627/727");
+    E2E_ASSERT(tx0.data[0] == vdc_can_grebo_crc8(&tx0.data[1]) &&
+               tx1.data[0] == vdc_can_grebo_crc8(&tx1.data[1]) &&
+               tx3.data[0] == vdc_can_grebo_crc8(&tx3.data[1]) &&
                tx0.data[7] == 0xE0U && tx1.data[7] == 0xE0U && tx3.data[7] == 0xE0U,
-               "E2E 3-Motor Fixture: exact Gen 1 VendorA CRC8-0x1D & Byte7=0xE0 on M1/M2/M4 (prevents P226500/P236500)");
+               "E2E EP1-3: exact Gen 1 Grebo CRC8-0x1D & Byte7=0xE0 on M1/M2/M4 (prevents P226500/P236500)");
     E2E_ASSERT(unpack_mcu_tx_torque_nm(&tx0) > 1.0f &&
                unpack_mcu_tx_torque_nm(&tx1) > 1.0f &&
                unpack_mcu_tx_torque_nm(&tx3) > 1.0f &&
                unpack_mcu_tx_torque_nm(&tx2) < 0.1f,
-               "E2E 3-Motor Fixture: smooth positive torque split across M1/M2/M4; absent M3 strictly 0 Nm");
+               "E2E EP1-3: smooth positive torque split across M1/M2/M4; absent M3 strictly 0 Nm");
     vdc_main_dispatch_task(VDC_TASK_L100MS);
     E2E_ASSERT(vdc_diag_uds_read_did(VDC_UDS_DID_LIVE_DEBUG, dbg, &dlen) &&
                dlen == 16U && dbg[0] == 0x0BU && dbg[1] == 3U && dbg[2] == 0x0BU && dbg[3] == 0x00U &&
                dbg[13] == tx0.data[0] && dbg[14] == tx1.data[0] && dbg[15] == tx3.data[0],
-               "E2E 3-Motor Fixture: UDS 0xF025 live debug DID reports mask=0x0B, online=0x0B, fault=0x00, live CRC8s");
+               "E2E EP1-3: UDS 0xF025 live debug DID reports mask=0x0B, online=0x0B, fault=0x00, live CRC8s");
 }
 
 
 static void test_e2e_motor_mask_f014_3mot_and_2mot_shift(void)
 {
     /* 4-motor F010 baseline (MotType=4) converted via DID 0xF014 to:
-     * (A) 3-motor w/o MCU3 (0x0B — Fleet failed MCU3 field case)
+     * (A) 3-motor w/o MCU3 (0x0B — Suzhou failed MCU3 field case)
      * (B) 2-motor MCU1+MCU4 (0x09 — Wen's 4->2 simplification, incl. 1->2 shift & regen) */
     static const uint8_t f010_4mot[VDC_NVM_F010_LEN] = {
         0x03U, 0x04U, 0x02U, 0x00U, 0x00U, 0x00U, 0x01U, 0x01U, 0x00U, 0x01U,
@@ -1175,7 +1183,7 @@ static void test_e2e_motor_mask_f014_3mot_and_2mot_shift(void)
     uint8_t nrc = 0U;
     uint32_t t, m;
 
-    /* --- (A) Fleet 4-motor truck -> 3-motor w/o MCU3 (0x0B) via DID 0xF014 --- */
+    /* --- (A) Suzhou 4-motor truck -> 3-motor w/o MCU3 (0x0B) via DID 0xF014 --- */
     vdc_main_init(NULL);
     vdc_diag_uds_reset_motor_mask_override();
     setup_normal_hal();
@@ -1275,7 +1283,11 @@ static void test_e2e_motor_mask_f014_3mot_and_2mot_shift(void)
         for (t = 0U; t <= 160U; t++) {
             uint8_t d[8];
             float spd_kmh = (t < 40U) ? 0.0f : ((t < 80U) ? 12.0f : 28.0f);
-            float m_rpm = (t < 40U) ? 0.0f : 1500.0f;
+            /* v2026.12.31.4: motor speed must be consistent with vehicle speed and TCU gear.
+             * 1500 rpm in gear 2 (ratio 16.566, r 0.520) = 17.75 km/h wheel speed vs EBS 12 km/h
+             * (+5.75 km/h) is a real slip signature, which the new slip protection correctly cuts.
+             * Use the kinematically matching rpm: gear 1 -> 1500 rpm (~12.3 km/h), gear 2 -> 1014 rpm (~12 km/h). */
+            float m_rpm = (t < 40U) ? 0.0f : ((cur_tcu_gear == 2U) ? 1014.0f : 1500.0f);
             vdc_2gear_phase_t ph = vdc_main_get_runtime()->shift_out.phase;
 
             if (t == 40U) {
@@ -1339,7 +1351,7 @@ static void test_e2e_motor_mask_f014_3mot_and_2mot_shift(void)
                !vdc_main_get_runtime()->mcu_sys_out.takeover_active &&
                vdc_main_get_runtime()->mcu_sys_out.warn_flags == 0UL,
                "E2E MaskF014 0x09: 2-motor MCU1+MCU4 runs cleanly with ZERO faults");
-    E2E_ASSERT(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017427UL, &tx0) &&
+E2E_ASSERT(vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017427UL, &tx0) &&
                vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017527UL, &tx1) &&
                vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017627UL, &tx2) &&
                vdc_can_if_tx_peek_last(VDC_CAN_CTRL_D, 0x18017727UL, &tx3) &&
@@ -1364,7 +1376,7 @@ int main(void)
     test_e2e_closed_loop_creep_and_anti_rollback_matrix();
     test_e2e_adaptive_hex_zero_torque_until_identified();
     test_e2e_adaptive_evcc_sif_and_f010_runtime_market();
-    test_e2e_fixture_3mot_f010_three_motor_vendor_a();
+    test_e2e_ep1_3_live_f010_three_motor_grebo();
     test_e2e_motor_mask_f014_3mot_and_2mot_shift();
     E2E_ASSERT(g_mon_violations == 0U, "Smoothness: no non-safety per-motor step above configured bound in any e2e scenario");
     printf("SMOOTHNESS: cycles=%u violations=%u safety_immediate_steps=%u max_normal_step=%.2f Nm\n",

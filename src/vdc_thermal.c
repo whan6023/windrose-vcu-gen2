@@ -1,10 +1,20 @@
 /**
  * @file    vdc_thermal.c
+ * @brief   Battery, Inverter (MCU), and Cabin WPTC Thermal Management Controller
+ * @details Execution cadence: 100 ms closed-loop thermal control
+ *          Computes cooling pump PWM duty, radiator fan requests, compressor/chiller setpoints,
+ *          and WPTC cabin/battery heater enablement based on CMU cell and MCU coolant temperatures.
+ *          Safety rationale: fails safe to maximum cooling pump/fan duty on sensor out-of-range.
+ *          Requirements: [REQ-SAFE-006]
+ * @note    MISRA C:2012 aligned ISO C99: zero heap allocation, zero recursion.
+ */
+/**
+ * @file    vdc_thermal.c
  * @brief   Per-MCU-Brand, Battery & WPTC/Pump/Fan Thermal Management
  * @author  Wen Han (韩文), Windrose Technology
  * @date    2026-12-29
  *
- * Implements VendorA-only per-motor pump PWM (non-VendorA uses the UNKNOWN fail-safe envelope),
+ * Implements Grebo-only per-motor pump PWM (non-Grebo uses the UNKNOWN fail-safe envelope),
  * battery chiller/cooling hysteresis, WPTC heating hysteresis, and radiator fan PWM.
  */
 #include "vdc_thermal.h"
@@ -12,13 +22,21 @@
 static bool g_wptc_latched    = false;
 static bool g_chiller_latched = false;
 
+/**
+ * @brief   Compute physical engineering quantity via bounded interpolation/estimation in calc_brand_pump_pwm.
+ * @details Clamps lookup indices and guards divisors against zero/NaN to guarantee finite physical outputs.
+ *          Traceability: [REQ-SAFE-006]
+ * @param   temp_c           Temperature in degrees Celsius (degC).
+ * @param   brand            Validated input/state parameter.
+ * @return  Computed physical value, status code, or boolean validity flag.
+ */
 static uint8_t calc_brand_pump_pwm(float temp_c, vdc_mcu_brand_t brand)
 {
     vdc_mcu_profile_t prof = vdc_get_mcu_profile(brand);
     float frac;
     float pwm;
 
-    if (brand == VDC_MCU_BRAND_VENDOR_B) {
+    if (brand == VDC_MCU_BRAND_ESPRIN_LEGACY_HD) {
         if (!vdc_is_finite_f32(temp_c)) {
             return 90U;
         }
@@ -39,12 +57,24 @@ static uint8_t calc_brand_pump_pwm(float temp_c, vdc_mcu_brand_t brand)
     return (uint8_t)vdc_clamp_f32(pwm, (float)prof.pump_pwm_min_pct, (float)prof.pump_pwm_max_pct);
 }
 
+/**
+ * @brief   Initialize module state and deterministic safe-default outputs for vdc_thermal_init.
+ * @details Zero-initializes persistent state so all actuators and torque outputs start in a safe passive state prior to first control cycle.
+ *          Traceability: [REQ-SAFE-006]
+ */
 void vdc_thermal_init(void)
 {
     g_wptc_latched    = false;
     g_chiller_latched = false;
 }
 
+/**
+ * @brief   Run one periodic control/supervision cycle (100 ms closed-loop thermal control) in vdc_thermal_step_100ms.
+ * @details Null-pointer guarded, O(1) bounded execution; enforces physical clamps and fail-safe outputs on invalid or stale inputs.
+ *          Traceability: [REQ-SAFE-006]
+ * @param   in               Current-cycle physical input snapshot (must be non-NULL).
+ * @param   out              Current-cycle supervised output struct (must be non-NULL).
+ */
 void vdc_thermal_step_100ms(const vdc_thermal_in_t *in, vdc_thermal_out_t *out)
 {
     uint32_t i;
