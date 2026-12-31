@@ -5,3 +5,8 @@ build_host/
 *.hex
 *.bin
 .DS_Store
+build_tc297/
+*security_local*
+*.gcov
+*.gcda
+*.gcno
